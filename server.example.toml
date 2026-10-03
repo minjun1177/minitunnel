@@ -1,0 +1,42 @@
+# minitunnel server config.  Run with:  minitunnel server --config server.toml
+# Command-line flags override anything set here.
+[server]
+listen = ":443"          # single port carrying control + workers
+bind   = "0.0.0.0"       # interface for the public tunnel ports
+token  = "change-me"     # shared secret; clients must match
+
+# cert = "cert.pem"      # omit to auto-generate a self-signed certificate
+# key  = "key.pem"
+# no_tls = false
+
+# Accept clients running a different version instead of rejecting them.
+# pass_version = false
+
+# Persist the self-signed certificate so the server id stays the same across
+# restarts (clients can then pin it with --server-id).
+identity = "minitunnel-id.pem"
+
+# Only these addresses may reach the tunnel port at all. Checked before the TLS
+# handshake, so anyone else is dropped without a reply. Omit for no restriction.
+# allow = ["203.0.113.0/24", "198.51.100.7"]
+
+# Counters. Omit status_addr and an ephemeral loopback port is chosen, which is
+# enough for `minitunnel status <id>` on this machine. no_status turns it off.
+status_addr    = "127.0.0.1:9494"
+stats_interval = 60                  # log a summary every N seconds (0 = off)
+
+# One token per client instead of a single shared secret, each with its own
+# limits. With at least one of these, `token` above still works only if it is
+# set; an empty one stops being a way in.
+# [[server.client]]
+# name  = "web"                  # shown in the log instead of just a session id
+# token = "tok-web"
+# ports = [8080, 8443]           # omit for any free port
+# allow = ["203.0.113.0/24"]     # omit to let it connect from anywhere
+# rate  = "10MB"                 # bytes per second across all of its ports
+# max_conns = 500                # connections at once across all of its ports
+
+# [[server.client]]
+# name  = "ssh-box"
+# token = "tok-ssh"
+# ports = [2222]

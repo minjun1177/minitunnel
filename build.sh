@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+# Build minitunnel.
+#
+#   ./build.sh            release build for this machine (dynamically linked)
+#   ./build.sh static     fully static Linux binary - zero shared-library deps
+#   ./build.sh windows    Windows .exe (cross-compiled)
+#   ./build.sh all        static Linux + Windows
+#
+# The resulting binaries need no Rust and no runtime on the target machine;
+# Rust compiles to a plain native executable.
+set -euo pipefail
+cd "$(dirname "$0")"
+
+# Prefer a rustup toolchain when one is installed. Cross-compiling needs rustup,
+# because a distro-packaged rustc only ships the std library for its own host
+# target and cannot install others.
+if [ -x "$HOME/.cargo/bin/cargo" ]; then
+    export PATH="$HOME/.cargo/bin:$PATH"
+fi
+
+have_target() {
+    command -v rustup >/dev/null 2>&1 && rustup target list --installed 2>/dev/null | grep -qx "$1"
+}
+
+require_target() {
+    local target=$1 pkg=$2
+    if have_target "$target"; then return 0; fi
+    cat >&2 <<MSG
+error: Rust target '$target' is not installed.
+
+  This needs rustup (a distro rustc cannot add targets):
+    curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+    source "\$HOME/.cargo/env"
+    rustup target add $target
+    $pkg
+MSG
+    exit 1
+}
+
+build_linux_static() {
+    # crt-static links the C runtime in, so the binary has no shared-library
+    # dependencies at all. Hostname resolution still works (verified against
+    # both /etc/hosts and real DNS); only exotic NSS backends (LDAP/SSSD/mDNS)
+    # would need the plain dynamic build.
+    RUSTFLAGS="-C target-feature=+crt-static" \
+        cargo build --release --target x86_64-unknown-linux-gnu
+    echo "-> target/x86_64-unknown-linux-gnu/release/minitunnel (static)"
+}
+
+build_windows() {
+    require_target x86_64-pc-windows-gnu "sudo apt install -y mingw-w64"
+    if ! command -v x86_64-w64-mingw32-gcc >/dev/null 2>&1; then
+        echo "error: mingw linker missing. Install it: sudo apt install -y mingw-w64" >&2
+        exit 1
+    fi
+    # The linker is wired up in .cargo/config.toml.
+    cargo build --release --target x86_64-pc-windows-gnu
+    echo "-> target/x86_64-pc-windows-gnu/release/minitunnel.exe"
+}
+
+case "${1:-release}" in
+release) cargo build --release; echo "-> target/release/minitunnel" ;;
+static)  build_linux_static ;;
+windows) build_windows ;;
+all)
+    build_linux_static
+    build_windows
+    mkdir -p dist
+    cp target/x86_64-unknown-linux-gnu/release/minitunnel dist/minitunnel-linux-amd64
+    cp target/x86_64-pc-windows-gnu/release/minitunnel.exe dist/minitunnel-windows-amd64.exe
+    echo "-> dist/"
+    ;;
+*) echo "usage: $0 [release|static|windows|all]" >&2; exit 2 ;;
+esac

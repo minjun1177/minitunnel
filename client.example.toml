@@ -1,0 +1,53 @@
+# minitunnel client config.  Run with:  minitunnel client --config client.toml
+# Command-line flags override anything set here.
+[client]
+# Either an address, or the id of a server this machine already talks to
+# (see `minitunnel status`); resolving by id also pins it automatically.
+server = "pub.example.com:443"
+token  = "change-me"
+pool   = 8                       # idle workers kept ready
+sni    = "www.bing.com"          # TLS SNI presented to the network
+
+# Reach the server through a proxy when direct outbound is blocked:
+# proxy = "http://user:pass@proxy.example:8080"
+# proxy = "socks5://proxy.example:1080"
+
+# Pin the server by id (printed by the server at startup) - the easy way to
+# defeat MITM without copying a certificate file:
+# server_id = "db59d6c7b0bf612d"
+# server_cert = "cert.pem"       # the file-based alternative
+# no_tls = false
+
+# Connect even if the server runs a different version.
+# pass_version = false
+
+status_addr    = "127.0.0.1:9495"
+stats_interval = 60
+
+[[client.tunnel]]
+remote = 8080                    # port opened on the server
+local  = "127.0.0.1:80"          # where the client forwards it
+proto  = "http"                  # tcp (default) | udp | http
+# Who may reach this public port (omit for everyone). TCP and http only.
+# allow = ["203.0.113.0/24", "198.51.100.7"]
+# Demand HTTP Basic credentials in front of the local service (http only).
+# Only the hash of this reaches the server, and wrong passwords are refused
+# without spending a worker.
+# auth = "alice:s3cret"
+# Bytes per second for this port, both directions together. Every connection
+# on the port draws on the one bucket.
+# rate = "1MB"
+# Connections allowed at once; the rest are closed straight away.
+# max_conns = 200
+# Ban a source that opens more than COUNT connections per WINDOW, for BANTIME
+# (default: ten windows). Counted per source address, at accept time.
+# ban = "100/1m:10m"
+
+[[client.tunnel]]
+remote = 2222
+local  = "22"                    # a bare port means 127.0.0.1
+
+[[client.tunnel]]
+remote = 5353
+local  = "127.0.0.1:53"
+proto  = "udp"
