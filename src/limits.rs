@@ -28,9 +28,9 @@ const MAX_TRACKED: usize = 10_000;
 /// That keeps the accounting off the fast path: no allocation, no await, one
 /// short lock.
 pub struct Rate {
+    /// Also the burst: one second's worth may travel in one go after an idle
+    /// spell.
     per_sec: f64,
-    /// How much may travel in one go after an idle spell: one second's worth.
-    burst: f64,
     state: Mutex<Bucket>,
 }
 
@@ -44,7 +44,6 @@ impl Rate {
         let per_sec = bytes_per_sec.max(1) as f64;
         Arc::new(Rate {
             per_sec,
-            burst: per_sec,
             state: Mutex::new(Bucket { tokens: per_sec, last: Instant::now() }),
         })
     }
@@ -55,7 +54,7 @@ impl Rate {
         let mut b = self.state.lock().unwrap();
         let now = Instant::now();
         let elapsed = now.saturating_duration_since(b.last).as_secs_f64();
-        b.tokens = (b.tokens + elapsed * self.per_sec).min(self.burst);
+        b.tokens = (b.tokens + elapsed * self.per_sec).min(self.per_sec);
         b.last = now;
         b.tokens -= n as f64;
         if b.tokens >= 0.0 {

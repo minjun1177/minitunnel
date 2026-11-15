@@ -108,7 +108,7 @@ struct Head {
 pub async fn forward_with_headers<R, W>(
     src: &mut Source<R>,
     dst: &mut W,
-    peer: Option<IpAddr>,
+    peer: IpAddr,
     mut first: Option<Vec<u8>>,
     auth: Option<&str>,
 ) -> io::Result<()>
@@ -116,11 +116,6 @@ where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
-    if peer.is_none() && auth.is_none() {
-        tokio::io::copy(src, dst).await?;
-        return Ok(());
-    }
-
     loop {
         let raw = match first.take() {
             Some(head) => head, // read and already authorized by the gate
@@ -288,9 +283,7 @@ fn is_request_line(line: &[u8]) -> bool {
 
 /// Rebuilds the head with forwarding headers. Returns `None` when the bytes do
 /// not look like an HTTP/1.x request, so the caller can fall back to a raw copy.
-/// A forged `mt-connection-ip` is dropped whether or not we have an address of
-/// our own to put there.
-fn rewrite(raw: &[u8], peer: Option<IpAddr>) -> Option<Head> {
+fn rewrite(raw: &[u8], peer: IpAddr) -> Option<Head> {
     let mut lines = raw.split_inclusive(|&b| b == b'\n');
     let request_line = trim_eol(lines.next()?);
     // Not HTTP/1.x (or the HTTP/2 prior-knowledge preface): nothing to rewrite.
@@ -351,30 +344,17 @@ fn rewrite(raw: &[u8], peer: Option<IpAddr>) -> Option<Head> {
         body = Body::Chunked;
     }
 
-    match peer {
-        Some(peer) => {
-            let peer = peer.to_string();
-            if !xff.is_empty() {
-                xff.extend_from_slice(b", ");
-            }
-            xff.extend_from_slice(peer.as_bytes());
-
-            out.extend_from_slice(b"X-Forwarded-For: ");
-            out.extend_from_slice(&xff);
-            out.extend_from_slice(b"\r\nmt-connection-ip: ");
-            out.extend_from_slice(peer.as_bytes());
-            out.extend_from_slice(b"\r\n");
-        }
-        // No address to attribute the request to (the socket had no peer, which
-        // should not happen): put the chain back as it came and inject nothing.
-        None if !xff.is_empty() => {
-            out.extend_from_slice(b"X-Forwarded-For: ");
-            out.extend_from_slice(&xff);
-            out.extend_from_slice(b"\r\n");
-        }
-        None => {}
+    let peer = peer.to_string();
+    if !xff.is_empty() {
+        xff.extend_from_slice(b", ");
     }
-    out.extend_from_slice(b"\r\n");
+    xff.extend_from_slice(peer.as_bytes());
+
+    out.extend_from_slice(b"X-Forwarded-For: ");
+    out.extend_from_slice(&xff);
+    out.extend_from_slice(b"\r\nmt-connection-ip: ");
+    out.extend_from_slice(peer.as_bytes());
+    out.extend_from_slice(b"\r\n\r\n");
 
     Some(Head { bytes: out, body, upgrade })
 }
@@ -486,7 +466,7 @@ mod tests {
     async fn run(input: &[u8], peer: &str) -> String {
         let mut out = Vec::new();
         let mut src = source(input);
-        forward_with_headers(&mut src, &mut out, Some(peer.parse().unwrap()), None, None)
+        forward_with_headers(&mut src, &mut out, peer.parse().unwrap(), None, None)
             .await
             .unwrap();
         String::from_utf8(out).unwrap()
@@ -500,7 +480,7 @@ mod tests {
         forward_with_headers(
             &mut src,
             &mut out,
-            Some("203.0.113.9".parse().unwrap()),
+            "203.0.113.9".parse().unwrap(),
             None,
             Some(&hash),
         )
@@ -572,7 +552,7 @@ mod tests {
         let raw: &[u8] = b"\x16\x03\x01\x02\x00binary-tls-ish-bytes";
         let mut out = Vec::new();
         let mut src = source(raw);
-        forward_with_headers(&mut src, &mut out, Some("203.0.113.9".parse().unwrap()), None, None)
+        forward_with_headers(&mut src, &mut out, "203.0.113.9".parse().unwrap(), None, None)
             .await
             .unwrap();
         assert_eq!(out, raw);
@@ -588,7 +568,7 @@ mod tests {
         let (mut dst, mut out) = tokio::io::duplex(4096);
         tokio::spawn(async move {
             let mut src = source(src);
-            let peer = Some("203.0.113.9".parse().unwrap());
+            let peer = "203.0.113.9".parse().unwrap();
             let _ = forward_with_headers(&mut src, &mut dst, peer, None, None).await;
         });
 
@@ -611,7 +591,7 @@ mod tests {
         let (mut dst, mut out) = tokio::io::duplex(4096);
         tokio::spawn(async move {
             let mut src = source(src);
-            let peer = Some("203.0.113.9".parse().unwrap());
+            let peer = "203.0.113.9".parse().unwrap();
             let _ = forward_with_headers(&mut src, &mut dst, peer, None, None).await;
         });
 
@@ -711,7 +691,7 @@ mod tests {
         let input: &[u8] = b"GET /ws HTTP/1.1\r\nUpgrade: websocket\r\n\r\n\xde\xad\xbe\xef";
         let mut out = Vec::new();
         let mut src = source(input);
-        forward_with_headers(&mut src, &mut out, Some("203.0.113.9".parse().unwrap()), None, None)
+        forward_with_headers(&mut src, &mut out, "203.0.113.9".parse().unwrap(), None, None)
             .await
             .unwrap();
         let head_end = out.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;

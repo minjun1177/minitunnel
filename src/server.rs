@@ -11,7 +11,6 @@ use crate::netacl::Acl;
 use crate::stats::{Counted, Stats};
 use crate::udp::{read_dgram, write_dgram, MAX_DATAGRAM, MAX_FLOWS};
 use anyhow::{Context, Result};
-use ring::rand::{SecureRandom, SystemRandom};
 use std::collections::{HashMap, VecDeque};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::Ordering;
@@ -367,54 +366,31 @@ impl Server {
 
 pub async fn run(cfg: ServerCfg) -> Result<()> {
     let (tls, id) = if cfg.no_tls {
-        (None, identity::random_id())
+        (None, identity::random_hex(32))
     } else {
         let (acceptor, id) =
             tlsutil::acceptor(cfg.cert.as_deref(), cfg.key.as_deref(), cfg.identity_file.as_deref())?;
         (Some(acceptor), id)
     };
     let listen = crate::normalize_addr(&cfg.listen);
-    let token_empty = cfg.token.is_empty();
-    let srv_status_addr = cfg.status_addr.clone();
-    let no_status = cfg.no_status;
-    let stats_interval = cfg.stats_interval;
-
     let stats = Stats::new(id.clone());
 
     // Bind the status endpoint before announcing the instance, so the registry
     // records the port that was actually granted.
-    let status_bound = if no_status {
+    let status_bound = if cfg.no_status {
         None
     } else {
-        let want = srv_status_addr.clone().unwrap_or_else(|| "127.0.0.1:0".into());
-        crate::stats::bind_status(&want).await.map(|(ln, actual)| {
-            tokio::spawn(crate::stats::serve_status(ln, stats.clone(), "server"));
-            actual
-        })
+        crate::stats::serve_status(cfg.status_addr.as_deref(), stats.clone(), "server").await
     };
-
-    let entry = identity::Entry {
+    let _registration = identity::register(&identity::Entry {
         id: id.clone(),
         role: "server".into(),
         status_addr: status_bound.clone(),
         pid: std::process::id(),
         endpoint: listen.clone(),
         server_id: None,
-    };
-    identity::prune_dead();
-    let registered = identity::register(&entry).ok();
-    let _guard = RegistryGuard(registered);
-    if stats_interval > 0 {
-        let s = stats.clone();
-        tokio::spawn(async move {
-            let mut t = tokio::time::interval(Duration::from_secs(stats_interval));
-            t.tick().await; // the first tick fires immediately
-            loop {
-                t.tick().await;
-                log!("{}", s.summary("server"));
-            }
-        });
-    }
+    });
+    crate::stats::log_every(cfg.stats_interval, stats.clone(), "server");
 
     // Bad rules should stop the server here, not surface later as a client
     // that mysteriously cannot connect.
@@ -483,7 +459,7 @@ pub async fn run(cfg: ServerCfg) -> Result<()> {
         }
         log!("client {:?}: {ports}, from {}{limits}", c.name, c.allow.describe());
     }
-    if token_empty && srv.clients.is_empty() {
+    if srv.cfg.token.is_empty() && srv.clients.is_empty() {
         log!("WARNING: no token set; any client can connect. Use --token to restrict access.");
     }
 
@@ -563,22 +539,20 @@ async fn handle_conn(srv: Arc<Server>, tcp: TcpStream, from: IpAddr) {
         }
     }
 
+    let owner = caller.name().to_string();
     match msg.kind.as_str() {
         "control" => {
-            let owner = caller.name().to_string();
+            // Everything the session needs from the caller is taken here,
+            // since the caller borrows `srv` and `srv` moves on.
             let refusals: Vec<Option<String>> =
                 msg.tunnels.iter().map(|t| caller.port_refusal(t.rport)).collect();
             let shared = match &caller {
                 Caller::Named(c) => SharedLimits::of(c),
                 Caller::Shared => SharedLimits::default(),
             };
-            drop(caller); // the policy is captured; `srv` moves on
             handle_control(srv, conn, msg, owner, refusals, shared).await
         }
-        "worker" => {
-            let owner = caller.name().to_string();
-            handle_worker(srv, conn, msg, owner)
-        }
+        "worker" => handle_worker(srv, conn, msg, owner),
         _ => {}
     }
 }
@@ -612,16 +586,16 @@ async fn handle_control(
     refusals: Vec<Option<String>>,
     shared: SharedLimits,
 ) {
-    let sid = rand_id();
+    let sid = identity::random_hex(16);
     let short = sid[..8].to_string();
     let sess = Arc::new(Session::new(sid.clone(), owner.clone()));
 
     let mut bound = Vec::new();
     let mut failed: Vec<String> = Vec::new();
-    for (i, t) in msg.tunnels.iter().enumerate() {
+    for (t, refusal) in msg.tunnels.iter().zip(refusals) {
         // A port this client is not entitled to is refused the same way a port
         // that would not bind is: named in the ack, with the rest going ahead.
-        if let Some(reason) = refusals.get(i).and_then(|r| r.clone()) {
+        if let Some(reason) = refusal {
             log!("[{short}] {reason}");
             failed.push(reason);
             continue;
@@ -928,7 +902,7 @@ async fn accept_public(
                 let st = stats.clone();
                 let p = policy.clone();
                 tokio::spawn(async move {
-                    serve_external(s, ext, p, st).await;
+                    serve_external(s, ext, from.ip(), p, st).await;
                     drop(slots);
                 });
             }
@@ -966,10 +940,10 @@ async fn claim_worker(sess: &Session, rport: u16) -> Option<Conn> {
 async fn serve_external(
     sess: Arc<Session>,
     ext: TcpStream,
+    peer: IpAddr,
     policy: Arc<PortPolicy>,
     stats: Arc<Stats>,
 ) {
-    let peer = ext.peer_addr().ok().map(|a| a.ip());
     // Counted first, so the numbers are of real traffic; throttling on the
     // outside, so waiting for the bucket holds up the socket, not the counter.
     let ext = Throttled::new(Counted::new(ext, stats.clone()), policy.rates());
@@ -1018,13 +992,6 @@ async fn serve_external(
 
 fn no_worker(sess: &Session, rport: u16) {
     log!("[{}] no worker available for port {rport}, dropping connection", &sess.id[..8]);
-}
-
-/// A 32-hex-character random identifier.
-fn rand_id() -> String {
-    let mut b = [0u8; 16];
-    SystemRandom::new().fill(&mut b).expect("system randomness unavailable");
-    b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
 /// Tracks the remote peers talking to one public UDP port. Each peer gets a
@@ -1141,7 +1108,7 @@ async fn pipe_http<R, W>(
     mut src: http::Source<R>,
     mut ext_w: W,
     worker: Conn,
-    peer: Option<IpAddr>,
+    peer: IpAddr,
     first: Option<Vec<u8>>,
     auth: Option<String>,
 ) where
@@ -1160,17 +1127,6 @@ async fn pipe_http<R, W>(
         let _ = ext_w.shutdown().await;
     };
     tokio::join!(up, down);
-}
-
-/// Removes this instance's registry file when the process unwinds.
-struct RegistryGuard(Option<std::path::PathBuf>);
-
-impl Drop for RegistryGuard {
-    fn drop(&mut self) {
-        if let Some(p) = &self.0 {
-            identity::unregister(p);
-        }
-    }
 }
 
 #[cfg(test)]

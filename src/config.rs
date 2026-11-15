@@ -138,45 +138,28 @@ impl TunnelSection {
         if self.remote == 0 {
             bail!("tunnel remote port must not be 0");
         }
-        let local = if self.local.contains(':') {
-            self.local.clone()
-        } else {
-            format!("127.0.0.1:{}", self.local)
-        };
-        let auth = match self.auth.as_deref() {
-            None => String::new(),
-            Some(cred) => {
-                if proto != PROTO_HTTP {
-                    bail!("tunnel {} sets auth, which only applies to http tunnels", self.remote);
-                }
-                crate::protocol::credential_hash(check_credentials(cred)?)
+        let mut t = Tunnel::new(self.remote, &self.local, proto);
+        if let Some(cred) = self.auth.as_deref() {
+            if !t.is_http() {
+                bail!("tunnel {} sets auth, which only applies to http tunnels", self.remote);
             }
-        };
+            t.auth = crate::protocol::credential_hash(check_credentials(cred)?);
+        }
         // Fail on a bad rule here rather than at connect time, where the error
         // would arrive as a rejected handshake.
         crate::netacl::Acl::parse(&self.allow)
             .with_context(|| format!("tunnel {} allow list", self.remote))?;
-        let rate = match &self.rate {
-            None => 0,
-            Some(r) => crate::limits::parse_size(r)
-                .with_context(|| format!("tunnel {} rate", self.remote))?,
-        };
-        let ban = match &self.ban {
-            None => None,
-            Some(b) => Some(crate::protocol::ban_spec(
-                &crate::limits::parse_ban(b)
-                    .with_context(|| format!("tunnel {} ban rule", self.remote))?,
-            )),
-        };
-        Ok(Tunnel {
-            rport: self.remote,
-            local,
-            proto: proto.to_string(),
-            allow: self.allow.clone(),
-            auth,
-            rate,
-            max_conns: self.max_conns.unwrap_or(0),
-            ban,
-        })
+        t.allow = self.allow.clone();
+        if let Some(r) = &self.rate {
+            t.rate = crate::limits::parse_size(r)
+                .with_context(|| format!("tunnel {} rate", self.remote))?;
+        }
+        t.max_conns = self.max_conns.unwrap_or(0);
+        if let Some(b) = &self.ban {
+            let rule = crate::limits::parse_ban(b)
+                .with_context(|| format!("tunnel {} ban rule", self.remote))?;
+            t.ban = Some(crate::protocol::ban_spec(&rule));
+        }
+        Ok(t)
     }
 }

@@ -5,7 +5,7 @@
 //! derived from the delta between refreshes.
 
 use crate::identity;
-use crate::stats::{fetch_status, human_bytes, json_field, json_num};
+use crate::stats::{fetch_status, human_bytes, Snapshot};
 use anyhow::Result;
 use std::collections::{HashMap, VecDeque};
 use std::io::Write;
@@ -218,29 +218,25 @@ async fn render(
             continue;
         };
         live += 1;
+        let snap = Snapshot::parse(&body);
 
-        let up = json_field(&body, "up") == "true";
+        let up = snap.up;
         let dot = if up {
             format!("\x1b[32m{}\x1b[0m", g.dot)
         } else {
             format!("\x1b[33m{}\x1b[0m", g.dot)
         };
         let state = if up { "\x1b[32mup\x1b[0m" } else { "\x1b[33mdown\x1b[0m" };
-        let secs = json_num(&body, "uptime_secs");
+        let secs = snap.uptime_secs;
 
         // The snapshot carries the authoritative ids; the registry entry is
         // only a hint (and is synthetic for a host:port target).
-        let role = {
-            let r = json_field(&body, "role");
-            if r.is_empty() { e.role.clone() } else { r }
-        };
-        let self_id = {
-            let i = json_field(&body, "id");
-            if i.is_empty() { e.id.clone() } else { i }
-        };
-        let srv_id = {
-            let i = json_field(&body, "server_id");
-            if i.is_empty() { e.server_id.clone().unwrap_or_default() } else { i }
+        let role = if snap.role.is_empty() { e.role.clone() } else { snap.role };
+        let self_id = if snap.id.is_empty() { e.id.clone() } else { snap.id };
+        let srv_id = if snap.server_id.is_empty() {
+            e.server_id.clone().unwrap_or_default()
+        } else {
+            snap.server_id
         };
         let head = if role == "server" || srv_id.is_empty() {
             format!("{:<7} {}", role, identity::short(&self_id))
@@ -265,14 +261,13 @@ async fn render(
         out.push_str(&format!(
             "     endpoint {:<22}  clients {}  ports {}  conns {} / {}\n",
             e.endpoint,
-            json_num(&body, "clients"),
-            json_num(&body, "ports"),
-            json_num(&body, "active"),
-            json_num(&body, "total"),
+            snap.clients,
+            snap.ports,
+            snap.active,
+            snap.total,
         ));
 
-        let bin = json_num(&body, "bytes_in");
-        let bout = json_num(&body, "bytes_out");
+        let (bin, bout) = (snap.bytes_in, snap.bytes_out);
         let trace = traces.entry(self_id.clone()).or_default();
         let (ri, ro) = trace.update(bin, bout);
 

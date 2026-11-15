@@ -3,6 +3,7 @@
 //! Byte counts are taken as the bytes flow rather than when a connection ends,
 //! so a long-lived tunnel still reports useful numbers.
 
+use serde::{Deserialize, Serialize};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
@@ -56,27 +57,20 @@ impl Stats {
         Arc::new(Stats { id, ..Default::default() })
     }
 
-    /// Renders a JSON snapshot. Hand-rolled to avoid a serde round trip for
-    /// eight numbers.
-    pub fn snapshot_json(&self, role: &str) -> String {
-        format!(
-            concat!(
-                "{{\"role\":\"{}\",\"id\":\"{}\",\"server_id\":\"{}\",",
-                "\"up\":{},\"uptime_secs\":{},\"clients\":{},",
-                "\"ports\":{},\"active\":{},\"total\":{},\"bytes_in\":{},\"bytes_out\":{}}}"
-            ),
-            role,
-            self.id,
-            self.server_id.lock().unwrap().clone().unwrap_or_default(),
-            self.up.load(Ordering::Relaxed),
-            self.started.elapsed().as_secs(),
-            self.clients.load(Ordering::Relaxed),
-            self.ports.load(Ordering::Relaxed),
-            self.active.load(Ordering::Relaxed),
-            self.total.load(Ordering::Relaxed),
-            self.bytes_in.load(Ordering::Relaxed),
-            self.bytes_out.load(Ordering::Relaxed),
-        )
+    pub fn snapshot(&self, role: &str) -> Snapshot {
+        Snapshot {
+            role: role.to_string(),
+            id: self.id.clone(),
+            server_id: self.server_id.lock().unwrap().clone().unwrap_or_default(),
+            up: self.up.load(Ordering::Relaxed),
+            uptime_secs: self.started.elapsed().as_secs(),
+            clients: self.clients.load(Ordering::Relaxed),
+            ports: self.ports.load(Ordering::Relaxed),
+            active: self.active.load(Ordering::Relaxed),
+            total: self.total.load(Ordering::Relaxed),
+            bytes_in: self.bytes_in.load(Ordering::Relaxed),
+            bytes_out: self.bytes_out.load(Ordering::Relaxed),
+        }
     }
 
     /// One-line summary for periodic logging.
@@ -94,21 +88,34 @@ impl Stats {
     }
 }
 
-/// Pulls one value out of our own fixed-shape snapshot JSON.
-pub fn json_field(body: &str, name: &str) -> String {
-    body.split(&format!("\"{name}\":"))
-        .nth(1)
-        .map(|rest| {
-            rest.trim_start_matches('"')
-                .chars()
-                .take_while(|c| *c != ',' && *c != '}' && *c != '"')
-                .collect::<String>()
-        })
-        .unwrap_or_default()
+/// What the status endpoint serves: one JSON object, keys in this order.
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Snapshot {
+    pub role: String,
+    pub id: String,
+    /// Empty on a server, and on a client that has not connected yet.
+    pub server_id: String,
+    pub up: bool,
+    pub uptime_secs: u64,
+    pub clients: u64,
+    pub ports: u64,
+    pub active: u64,
+    pub total: u64,
+    pub bytes_in: u64,
+    pub bytes_out: u64,
 }
 
-pub fn json_num(body: &str, name: &str) -> u64 {
-    json_field(body, name).parse().unwrap_or(0)
+impl Snapshot {
+    pub fn to_json(&self) -> String {
+        serde_json::to_string(self).expect("a snapshot is plain strings and numbers")
+    }
+
+    /// Reads a fetched body. The endpoint may belong to another build or not
+    /// be minitunnel at all, so whatever does not parse reads as "down, zero".
+    pub fn parse(body: &str) -> Snapshot {
+        serde_json::from_str(body).unwrap_or_default()
+    }
 }
 
 pub fn human_bytes(n: u64) -> String {
@@ -175,41 +182,56 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for Counted<S> {
     }
 }
 
-/// Binds the status listener, returning it with the address actually assigned
-/// (which matters when port 0 was requested).
-pub async fn bind_status(addr: &str) -> Option<(TcpListener, String)> {
-    match TcpListener::bind(addr).await {
-        Ok(l) => {
-            let actual = l
-                .local_addr()
-                .map(|a| a.to_string())
-                .unwrap_or_else(|_| addr.to_string());
-            Some((l, actual))
-        }
+/// Serves the snapshot over HTTP on `addr` and returns the address actually
+/// bound, which matters when it was left to an ephemeral loopback port. Bind
+/// to loopback unless you really want the numbers to be public: the endpoint
+/// has no authentication.
+pub async fn serve_status(
+    addr: Option<&str>,
+    stats: Arc<Stats>,
+    role: &'static str,
+) -> Option<String> {
+    let addr = addr.unwrap_or("127.0.0.1:0");
+    let ln = match TcpListener::bind(addr).await {
+        Ok(ln) => ln,
         Err(e) => {
             crate::log!("status endpoint disabled: cannot bind {addr}: {e}");
-            None
+            return None;
         }
-    }
+    };
+    let actual = ln.local_addr().map(|a| a.to_string()).unwrap_or_else(|_| addr.to_string());
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = ln.accept().await else { return };
+            let body = stats.snapshot(role).to_json();
+            tokio::spawn(async move {
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\
+                     Content-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+                let _ = sock.shutdown().await;
+            });
+        }
+    });
+    Some(actual)
 }
 
-/// Serves the snapshot over HTTP. Bind to loopback unless you really want the
-/// numbers to be public: the endpoint has no authentication.
-pub async fn serve_status(ln: TcpListener, stats: Arc<Stats>, role: &'static str) {
-    loop {
-        let Ok((mut sock, _)) = ln.accept().await else { return };
-        let body = stats.snapshot_json(role);
-        tokio::spawn(async move {
-            let resp = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\
-                 Content-Length: {}\r\nConnection: close\r\n\r\n{}",
-                body.len(),
-                body
-            );
-            let _ = sock.write_all(resp.as_bytes()).await;
-            let _ = sock.shutdown().await;
-        });
+/// Logs a one-line summary every `secs` seconds; 0 is off.
+pub fn log_every(secs: u64, stats: Arc<Stats>, role: &'static str) {
+    if secs == 0 {
+        return;
     }
+    tokio::spawn(async move {
+        let mut t = tokio::time::interval(std::time::Duration::from_secs(secs));
+        t.tick().await; // the first tick fires immediately
+        loop {
+            t.tick().await;
+            crate::log!("{}", stats.summary(role));
+        }
+    });
 }
 
 /// Fetches a snapshot from a running instance's status endpoint.
@@ -244,10 +266,24 @@ mod tests {
         let s = Stats::default();
         s.clients.store(2, Ordering::Relaxed);
         s.bytes_in.store(4096, Ordering::Relaxed);
-        let j = s.snapshot_json("server");
-        assert!(j.starts_with('{') && j.ends_with('}'));
+        let j = s.snapshot("server").to_json();
+        assert!(j.starts_with("{\"role\":\"server\",\"id\":\"\",\"server_id\":\"\",\"up\":false,"));
+        assert!(j.ends_with('}'));
         assert!(j.contains("\"role\":\"server\""));
         assert!(j.contains("\"clients\":2"));
         assert!(j.contains("\"bytes_in\":4096"));
+
+        let back = Snapshot::parse(&j);
+        assert_eq!((back.role.as_str(), back.clients, back.bytes_in), ("server", 2, 4096));
+    }
+
+    /// `status host:port` can be pointed at anything.
+    #[test]
+    fn a_body_that_is_not_a_snapshot_reads_as_down() {
+        for body in ["", "<html>", "{\"up\":\"yes\"}"] {
+            let s = Snapshot::parse(body);
+            assert!(!s.up && s.total == 0 && s.id.is_empty(), "{body:?}");
+        }
+        assert!(Snapshot::parse("{\"up\":true,\"later_field\":1}").up);
     }
 }

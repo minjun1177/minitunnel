@@ -15,18 +15,23 @@ use std::path::PathBuf;
 /// A short, human-typable prefix of the full id.
 pub const SHORT_LEN: usize = 16;
 
-/// SHA-256 of a certificate, lowercase hex.
-pub fn fingerprint(der: &[u8]) -> String {
-    let digest = ring::digest::digest(&ring::digest::SHA256, der);
-    digest.as_ref().iter().map(|b| format!("{b:02x}")).collect()
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Identity used when there is no certificate to fingerprint (`--no-tls`).
-pub fn random_id() -> String {
+/// SHA-256 as lowercase hex: of a certificate for an id, of `user:pass` for
+/// HTTP credentials.
+pub fn fingerprint(data: &[u8]) -> String {
+    hex(ring::digest::digest(&ring::digest::SHA256, data).as_ref())
+}
+
+/// `bytes` random bytes as hex: an identity when there is no certificate to
+/// fingerprint (a client, or `--no-tls`), and a session id.
+pub fn random_hex(bytes: usize) -> String {
     use ring::rand::SecureRandom;
-    let mut b = [0u8; 32];
+    let mut b = vec![0u8; bytes];
     ring::rand::SystemRandom::new().fill(&mut b).expect("system randomness unavailable");
-    b.iter().map(|x| format!("{x:02x}")).collect()
+    hex(&b)
 }
 
 pub fn short(id: &str) -> &str {
@@ -79,7 +84,7 @@ fn ensure_dir() -> Result<PathBuf> {
     Ok(dir)
 }
 
-pub fn register(entry: &Entry) -> Result<PathBuf> {
+fn write(entry: &Entry) -> Result<PathBuf> {
     let dir = ensure_dir()?;
     let path = dir.join(format!("{}.json", entry.id));
     std::fs::write(&path, serde_json::to_vec_pretty(entry)?)
@@ -87,8 +92,28 @@ pub fn register(entry: &Entry) -> Result<PathBuf> {
     Ok(path)
 }
 
-pub fn unregister(path: &PathBuf) {
-    let _ = std::fs::remove_file(path);
+/// This instance's registry file, removed when the process unwinds. A process
+/// that is killed outright leaves it behind for `prune_dead` to collect.
+pub struct Registration(Option<PathBuf>);
+
+impl Drop for Registration {
+    fn drop(&mut self) {
+        if let Some(p) = &self.0 {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
+/// Announces this instance to `minitunnel status`. The registry is a
+/// convenience, so failing to write it is not a reason to refuse to run.
+pub fn register(entry: &Entry) -> Registration {
+    prune_dead();
+    Registration(write(entry).ok())
+}
+
+/// Rewrites an entry that `register` already announced.
+pub fn update(entry: &Entry) {
+    let _ = write(entry);
 }
 
 /// Lists every instance file currently present. Entries may be stale if a
@@ -174,42 +199,6 @@ fn pid_alive(pid: u32) -> bool {
     }
 }
 
-#[cfg(not(any(unix, windows)))]
-fn pid_alive(_pid: u32) -> bool {
-    // Without a cheap portable check, assume alive; a failed status query
-    // reveals the stale entry anyway.
-    true
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn fingerprint_is_stable_sha256_hex() {
-        let f = fingerprint(b"hello");
-        assert_eq!(f.len(), 64);
-        assert_eq!(
-            f,
-            "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
-        );
-    }
-
-    #[test]
-    fn wildcard_listen_addresses_become_loopback() {
-        assert_eq!(dialable("0.0.0.0:443"), "127.0.0.1:443");
-        assert_eq!(dialable("[::]:8443"), "127.0.0.1:8443");
-        assert_eq!(dialable("10.0.0.5:443"), "10.0.0.5:443");
-    }
-
-    #[test]
-    fn short_ids_are_prefixes() {
-        let id = fingerprint(b"x");
-        assert_eq!(short(&id), &id[..16]);
-        assert!(id.starts_with(short(&id)));
-    }
-}
-
 /// Resolves a server id (or prefix) to an address, using what is already
 /// running on this machine: the server itself, or any client already connected
 /// to it. Returns the address to dial and the full server id, so the caller can
@@ -262,4 +251,33 @@ fn dialable(listen: &str) -> String {
         return format!("127.0.0.1:{port}");
     }
     listen.to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fingerprint_is_stable_sha256_hex() {
+        let f = fingerprint(b"hello");
+        assert_eq!(f.len(), 64);
+        assert_eq!(
+            f,
+            "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+        );
+    }
+
+    #[test]
+    fn wildcard_listen_addresses_become_loopback() {
+        assert_eq!(dialable("0.0.0.0:443"), "127.0.0.1:443");
+        assert_eq!(dialable("[::]:8443"), "127.0.0.1:8443");
+        assert_eq!(dialable("10.0.0.5:443"), "10.0.0.5:443");
+    }
+
+    #[test]
+    fn short_ids_are_prefixes() {
+        let id = fingerprint(b"x");
+        assert_eq!(short(&id), &id[..16]);
+        assert!(id.starts_with(short(&id)));
+    }
 }

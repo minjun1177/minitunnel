@@ -87,19 +87,14 @@ struct Counts {
 }
 
 pub async fn run(cfg: ClientCfg) -> Result<()> {
-    let id = identity::random_id();
+    let id = identity::random_hex(32);
     let stats = Stats::new(id.clone());
 
     let status_bound = if cfg.no_status {
         None
     } else {
-        let want = cfg.status_addr.clone().unwrap_or_else(|| "127.0.0.1:0".into());
-        crate::stats::bind_status(&want).await.map(|(ln, actual)| {
-            tokio::spawn(crate::stats::serve_status(ln, stats.clone(), "client"));
-            actual
-        })
+        crate::stats::serve_status(cfg.status_addr.as_deref(), stats.clone(), "client").await
     };
-    identity::prune_dead();
     let base_entry = identity::Entry {
         id: id.clone(),
         role: "client".into(),
@@ -108,23 +103,11 @@ pub async fn run(cfg: ClientCfg) -> Result<()> {
         endpoint: cfg.server.clone(),
         server_id: None,
     };
-    let registered = identity::register(&base_entry).ok();
-    let _guard = RegistryGuard(registered);
+    let _registration = identity::register(&base_entry);
     if let Some(a) = &status_bound {
         log!("status: minitunnel status {}   (endpoint http://{a})", identity::short(&id));
     }
-    if cfg.stats_interval > 0 {
-        let s = stats.clone();
-        let every = cfg.stats_interval;
-        tokio::spawn(async move {
-            let mut t = tokio::time::interval(Duration::from_secs(every));
-            t.tick().await;
-            loop {
-                t.tick().await;
-                log!("{}", s.summary("client"));
-            }
-        });
-    }
+    crate::stats::log_every(cfg.stats_interval, stats.clone(), "client");
     if let Some(p) = &cfg.proxy {
         log!("reaching {} through proxy {}", cfg.server, p.addr());
     }
@@ -135,7 +118,7 @@ pub async fn run(cfg: ClientCfg) -> Result<()> {
         None
     } else {
         Some((
-            tlsutil::connector_with_id(
+            tlsutil::connector(
                 cfg.pin_cert.as_deref(),
                 cfg.server_id.clone(),
                 seen_id.clone(),
@@ -146,14 +129,10 @@ pub async fn run(cfg: ClientCfg) -> Result<()> {
     if let Some(want) = &cfg.server_id {
         log!("pinning server id {want}");
     }
-    let routes = Routes {
-        tcp: cfg.tunnels.iter().filter(|t| !t.is_udp()).map(|t| (t.rport, t.local.clone())).collect(),
-        udp: cfg.tunnels.iter().filter(|t| t.is_udp()).map(|t| (t.rport, t.local.clone())).collect(),
-    };
 
     let mut backoff = Duration::from_secs(1);
     loop {
-        match run_once(&cfg, &tls, &routes, &stats, &seen_id, &base_entry).await {
+        match run_once(&cfg, &tls, &stats, &seen_id, &base_entry).await {
             Ok(()) => backoff = Duration::from_secs(1),
             Err(e) if e.is::<VersionMismatch>() => {
                 stats.up.store(false, Ordering::Relaxed);
@@ -200,10 +179,9 @@ async fn dial(
     }
 }
 
-/// The client's port map, split by transport.
-struct Routes {
-    tcp: HashMap<u16, String>,
-    udp: HashMap<u16, String>,
+/// Remote port -> local address, for the tunnels of one transport.
+fn routes(tunnels: &[Tunnel], udp: bool) -> HashMap<u16, String> {
+    tunnels.iter().filter(|t| t.is_udp() == udp).map(|t| (t.rport, t.local.clone())).collect()
 }
 
 /// Splits "host:port", tolerating bracketed IPv6 literals.
@@ -223,7 +201,6 @@ fn split_hostport(addr: &str) -> Result<(&str, u16)> {
 async fn run_once(
     cfg: &ClientCfg,
     tls: &Option<(TlsConnector, ServerName<'static>)>,
-    routes: &Routes,
     stats: &Arc<Stats>,
     seen_id: &Arc<Mutex<Option<String>>>,
     base_entry: &identity::Entry,
@@ -234,28 +211,24 @@ async fn run_once(
         .await
         .context("sending control hello")?;
     let ack = read_msg(&mut conn).await.context("reading ack")?;
+    // The server may have rejected us over the version; its message is the
+    // more useful one then, so it is looked at before our own comparison.
+    if !ack.ok && ack.error.starts_with("version mismatch") {
+        return Err(VersionMismatch(format!("server rejected connection: {}", ack.error)).into());
+    }
     if ack.version != VERSION {
         let theirs = version_label(&ack.version);
         if !cfg.pass_version {
-            // The server may have rejected us for the same reason; its message
-            // is the more useful one then.
-            let detail = if !ack.ok && ack.error.starts_with("version mismatch") {
-                format!("server rejected connection: {}", ack.error)
-            } else {
-                format!(
-                    "version mismatch: client {VERSION}, server {theirs} (use --pass-version to ignore)"
-                )
-            };
-            return Err(VersionMismatch(detail).into());
+            return Err(VersionMismatch(format!(
+                "version mismatch: client {VERSION}, server {theirs} (use --pass-version to ignore)"
+            ))
+            .into());
         }
         if ack.ok {
             log!("server version {theirs} differs from client {VERSION}; continuing (--pass-version)");
         }
     }
     if !ack.ok {
-        if ack.error.starts_with("version mismatch") {
-            return Err(VersionMismatch(format!("server rejected connection: {}", ack.error)).into());
-        }
         bail!("server rejected connection: {}", ack.error);
     }
     if !ack.error.is_empty() {
@@ -269,7 +242,7 @@ async fn run_once(
     if let Some(sid) = seen_id.lock().unwrap().as_deref() {
         let mut e = base_entry.clone();
         e.server_id = Some(sid.to_string());
-        let _ = identity::register(&e);
+        identity::update(&e);
         *stats.server_id.lock().unwrap() = Some(sid.to_string());
     }
     match seen_id.lock().unwrap().as_deref() {
@@ -293,8 +266,8 @@ async fn run_once(
         proxy: cfg.proxy.clone(),
         token: cfg.token.clone(),
         pool: cfg.pool,
-        tcp_routes: routes.tcp.clone(),
-        udp_routes: routes.udp.clone(),
+        tcp_routes: routes(&cfg.tunnels, false),
+        udp_routes: routes(&cfg.tunnels, true),
         tls: tls.clone(),
         sid: ack.sid,
         counts: Mutex::new(Counts::default()),
@@ -512,15 +485,4 @@ async fn fail_pending(state: &Arc<State>) {
     state.counts.lock().unwrap().pending -= 1;
     sleep(Duration::from_millis(500)).await;
     refill(state);
-}
-
-/// Removes this instance's registry file when the process unwinds.
-struct RegistryGuard(Option<std::path::PathBuf>);
-
-impl Drop for RegistryGuard {
-    fn drop(&mut self) {
-        if let Some(p) = &self.0 {
-            identity::unregister(p);
-        }
-    }
 }

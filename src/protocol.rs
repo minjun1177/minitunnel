@@ -64,6 +64,21 @@ pub struct BanSpec {
 }
 
 impl Tunnel {
+    /// A tunnel with no policy attached. A bare port on the local side means
+    /// loopback.
+    pub fn new(rport: u16, local: &str, proto: &str) -> Tunnel {
+        Tunnel {
+            rport,
+            local: if local.contains(':') { local.to_string() } else { format!("127.0.0.1:{local}") },
+            proto: proto.to_string(),
+            allow: Vec::new(),
+            auth: String::new(),
+            rate: 0,
+            max_conns: 0,
+            ban: None,
+        }
+    }
+
     pub fn is_udp(&self) -> bool {
         self.proto == PROTO_UDP
     }
@@ -83,8 +98,7 @@ pub fn ban_spec(rule: &crate::limits::BanRule) -> BanSpec {
 
 /// Hex SHA-256 of `user:pass`, as carried in `Tunnel::auth`.
 pub fn credential_hash(user_pass: &str) -> String {
-    let d = ring::digest::digest(&ring::digest::SHA256, user_pass.as_bytes());
-    d.as_ref().iter().map(|b| format!("{b:02x}")).collect()
+    crate::identity::fingerprint(user_pass.as_bytes())
 }
 
 /// Checks presented `user:pass` against a stored hash. An empty hash means no

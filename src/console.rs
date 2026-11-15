@@ -44,14 +44,7 @@ mod windows {
 /// True when the terminal can be expected to render box-drawing characters.
 /// Used to pick the dashboard's default glyph set.
 pub fn unicode_ok() -> bool {
-    #[cfg(windows)]
-    {
-        // After `prepare()` the code page is UTF-8, but an old conhost may
-        // still render poorly; honour an explicit opt-out.
-        std::env::var("MINITUNNEL_ASCII").is_err()
-    }
-    #[cfg(not(windows))]
-    {
-        std::env::var("MINITUNNEL_ASCII").is_err()
-    }
+    // After `prepare()` the code page is UTF-8, but an old conhost may still
+    // render poorly; honour an explicit opt-out.
+    std::env::var("MINITUNNEL_ASCII").is_err()
 }

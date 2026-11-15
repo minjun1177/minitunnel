@@ -386,7 +386,7 @@ fn parse_http_tunnel(s: &str) -> Result<Tunnel, String> {
     parse_tunnel(s, PROTO_HTTP)
 }
 
-/// Parses `REMOTE_PORT=LOCAL_ADDR`. A bare port on the local side means loopback.
+/// Parses `REMOTE_PORT=LOCAL_ADDR`.
 fn parse_tunnel(s: &str, proto: &str) -> Result<Tunnel, String> {
     let (rp, local) = s
         .split_once('=')
@@ -402,22 +402,12 @@ fn parse_tunnel(s: &str, proto: &str) -> Result<Tunnel, String> {
     if local.is_empty() {
         return Err(format!("missing local address in {s:?}"));
     }
-    let local = if local.contains(':') { local.to_string() } else { format!("127.0.0.1:{local}") };
-    Ok(Tunnel {
-        rport,
-        local,
-        proto: proto.to_string(),
-        allow: Vec::new(),
-        auth: String::new(),
-        rate: 0,
-        max_conns: 0,
-        ban: None,
-    })
+    Ok(Tunnel::new(rport, local, proto))
 }
 
-/// Folds `--allow-from` and `--http-auth` into the tunnels they name. Both are
-/// written as `REMOTE_PORT=VALUE` so a policy can be attached to one tunnel
-/// out of several without repeating the whole tunnel definition.
+/// Folds the per-port policy flags into the tunnels they name. Each is written
+/// as `REMOTE_PORT=VALUE` so a policy can be attached to one tunnel out of
+/// several without repeating the whole tunnel definition.
 fn apply_tunnel_policy(
     tunnels: &mut [Tunnel],
     allow_from: &[String],
@@ -429,34 +419,23 @@ fn apply_tunnel_policy(
     for entry in allow_from {
         let (port, cidrs) = split_port_value(entry, "--allow-from")?;
         netacl::Acl::parse([cidrs]).with_context(|| format!("--allow-from {entry:?}"))?;
-        let mut hit = false;
-        for t in tunnels.iter_mut().filter(|t| t.rport == port) {
-            t.allow = cidrs.split(',').map(|c| c.trim().to_string()).filter(|c| !c.is_empty()).collect();
-            hit = true;
-        }
-        if !hit {
-            anyhow::bail!("--allow-from {entry:?} names port {port}, which no tunnel uses");
-        }
+        let allow: Vec<String> =
+            cidrs.split(',').map(|c| c.trim().to_string()).filter(|c| !c.is_empty()).collect();
+        apply_to_port(tunnels, port, "--allow-from", entry, |t| t.allow = allow.clone())?;
     }
 
     for entry in http_auth {
         let (port, cred) = split_port_value(entry, "--http-auth")?;
         config::check_credentials(cred).with_context(|| format!("--http-auth {entry:?}"))?;
-        let mut hit = false;
-        for t in tunnels.iter_mut().filter(|t| t.rport == port) {
-            if !t.is_http() {
-                anyhow::bail!(
-                    "--http-auth {entry:?} names port {port}, which is a {} tunnel; \
-                     Basic auth needs an -H (http) tunnel",
-                    t.proto
-                );
-            }
-            t.auth = protocol::credential_hash(cred);
-            hit = true;
+        if let Some(t) = tunnels.iter().find(|t| t.rport == port && !t.is_http()) {
+            anyhow::bail!(
+                "--http-auth {entry:?} names port {port}, which is a {} tunnel; \
+                 Basic auth needs an -H (http) tunnel",
+                t.proto
+            );
         }
-        if !hit {
-            anyhow::bail!("--http-auth {entry:?} names port {port}, which no tunnel uses");
-        }
+        let hash = protocol::credential_hash(cred);
+        apply_to_port(tunnels, port, "--http-auth", entry, |t| t.auth = hash.clone())?;
     }
 
     for entry in rate {
@@ -740,13 +719,13 @@ async fn list_instances(json: bool) {
         let (state, traffic) = match &e.status_addr {
             Some(addr) => match stats::fetch_status(addr).await {
                 Ok(body) => {
-                    let up = field(&body, "up") == "true";
+                    let s = stats::Snapshot::parse(&body);
                     (
-                        if up { "up" } else { "down" }.to_string(),
+                        if s.up { "up" } else { "down" }.to_string(),
                         format!(
                             "{} / {}",
-                            stats::human_bytes(num(&body, "bytes_in")),
-                            stats::human_bytes(num(&body, "bytes_out"))
+                            stats::human_bytes(s.bytes_in),
+                            stats::human_bytes(s.bytes_out)
                         ),
                     )
                 }
@@ -778,32 +757,23 @@ async fn list_instances(json: bool) {
     println!("SERVER ID is what --server <id> and --server-id take.");
 }
 
-use stats::{json_field as field, json_num as num};
-
-/// Formats the JSON snapshot as a small table. The payload is our own and has
-/// a fixed shape, so a light parse beats pulling in a JSON reader here.
+/// Formats the JSON snapshot as a small table.
 fn print_status(body: &str) {
-    let field = |name: &str| field(body, name);
-    let num = |name: &str| num(body, name);
-
-    let up = field("up") == "true";
-    let secs = num("uptime_secs");
-    let role = field("role");
-    let id = field("id");
-    let server_id = field("server_id");
-    println!("  role        {role}");
-    println!("  id          {}", identity::short(&id));
+    let s = stats::Snapshot::parse(body);
+    let secs = s.uptime_secs;
+    println!("  role        {}", s.role);
+    println!("  id          {}", identity::short(&s.id));
     // The server is its own identity; a client reports the one it verified.
-    if role == "server" {
-        println!("  server id   {}  <- clients pin this", identity::short(&id));
-    } else if !server_id.is_empty() && server_id != "?" {
-        println!("  server id   {}", identity::short(&server_id));
+    if s.role == "server" {
+        println!("  server id   {}  <- clients pin this", identity::short(&s.id));
+    } else if !s.server_id.is_empty() {
+        println!("  server id   {}", identity::short(&s.server_id));
     }
-    println!("  state       {}", if up { "UP" } else { "DOWN" });
+    println!("  state       {}", if s.up { "UP" } else { "DOWN" });
     println!("  uptime      {}h {}m {}s", secs / 3600, (secs % 3600) / 60, secs % 60);
-    println!("  clients     {}", num("clients"));
-    println!("  ports       {}", num("ports"));
-    println!("  connections {} active, {} total", num("active"), num("total"));
-    println!("  traffic in  {}", stats::human_bytes(num("bytes_in")));
-    println!("  traffic out {}", stats::human_bytes(num("bytes_out")));
+    println!("  clients     {}", s.clients);
+    println!("  ports       {}", s.ports);
+    println!("  connections {} active, {} total", s.active, s.total);
+    println!("  traffic in  {}", stats::human_bytes(s.bytes_in));
+    println!("  traffic out {}", stats::human_bytes(s.bytes_out));
 }
