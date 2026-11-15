@@ -268,7 +268,9 @@ async fn render(
         ));
 
         let (bin, bout) = (snap.bytes_in, snap.bytes_out);
-        let trace = traces.entry(self_id.clone()).or_default();
+        // Keyed like the cleanup below, by the entry rather than by the id the
+        // snapshot reports: for a host:port target the two differ.
+        let trace = traces.entry(e.id.clone()).or_default();
         let (ri, ro) = trace.update(bin, bout);
 
         out.push_str(&format!(
@@ -380,6 +382,29 @@ mod tests {
         assert!(g.rule.is_ascii() && g.dot.is_ascii());
         assert!(g.arrow.is_ascii() && g.sep.is_ascii());
         assert!(g.spark.iter().all(|c| c.is_ascii()));
+    }
+
+    /// A host:port target is listed under its address, not under the id its
+    /// snapshot reports, and its history has to survive from one frame to the
+    /// next or the rates stay at zero for ever.
+    #[tokio::test]
+    async fn a_remote_target_keeps_its_history_between_frames() {
+        let stats = crate::stats::Stats::new("0123abcd".repeat(8));
+        let addr = crate::stats::serve_status(None, stats, "server").await.expect("loopback bind");
+        let entries = [identity::Entry {
+            id: addr.clone(),
+            role: "remote".into(),
+            status_addr: Some(addr.clone()),
+            pid: 0,
+            endpoint: addr.clone(),
+            server_id: None,
+        }];
+        let mut traces = HashMap::new();
+        for _ in 0..2 {
+            let frame = render(&entries, &mut traces, Duration::from_secs(1), &Glyphs::ascii()).await;
+            assert!(frame.contains("1 instance(s)"), "{frame}");
+        }
+        assert_eq!(traces[&addr].rate_in.len(), 2, "the second frame started over");
     }
 
     #[test]
