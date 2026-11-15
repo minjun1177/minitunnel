@@ -11,7 +11,7 @@ use crate::udp::{read_dgram, write_dgram, MAX_DATAGRAM, MAX_FLOWS};
 use anyhow::{anyhow, bail, Context, Result};
 use rustls::pki_types::ServerName;
 use std::collections::HashMap;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::copy_bidirectional;
@@ -246,12 +246,23 @@ async fn run_once(
         *stats.server_id.lock().unwrap() = Some(sid.to_string());
     }
     match seen_id.lock().unwrap().as_deref() {
-        Some(sid) => log!(
-            "connected to {} (server id {}); bound ports {:?}",
-            cfg.server,
-            identity::short(sid),
-            ack.bound
-        ),
+        Some(sid) => {
+            log!(
+                "connected to {} (server id {}); bound ports {:?}",
+                cfg.server,
+                identity::short(sid),
+                ack.bound
+            );
+            // Said once: an unpinned client hands its token to whoever
+            // answers, and the fix is a flag the log can spell out.
+            static TOLD: AtomicBool = AtomicBool::new(false);
+            if cfg.server_id.is_none() && !TOLD.swap(true, Ordering::Relaxed) {
+                log!(
+                    "server certificate is not verified; add --server-id {} to refuse any other server",
+                    identity::short(sid)
+                );
+            }
+        }
         None => log!("connected to {}; server bound ports {:?}", cfg.server, ack.bound),
     }
     for p in &ack.bound {

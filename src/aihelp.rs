@@ -99,7 +99,7 @@ const COMMANDS: &str = "\
   minitunnel service install|uninstall|status [OPTIONS]   (Linux/systemd only)
   minitunnel help [COMMAND]
 -h/--help works on every command, -V/--version at the top level, and
---i-am-an-ai (alias --i-am-a-ai) anywhere: alone it prints all of this, after
+--i-am-an-ai anywhere: alone it prints all of this, after
 a command it prints that command's part.
 A command that needs a subcommand or an argument still answers --i-am-an-ai;
 the guide replaces the run, it does not precede it.
@@ -174,7 +174,10 @@ const CLIENT: &str = "\
   --pool N                 idle workers to keep parked      [default 8, min 1]
   --sni NAME               TLS SNI to present      [default www.bing.com]
   --server-id ID           require this certificate fingerprint (MITM guard)
-  --server-cert PATH       same, with a pinned PEM file
+  --server-cert PATH       same, with a pinned PEM file. REQUIRES --sni: the
+                           certificate is verified against that name, so it
+                           must be one the certificate carries (\"minitunnel\"
+                           for the server's self-signed one). No default.
   --no-tls                 plaintext tunnel; the server needs it too
   --status-addr / --no-status / --stats-interval / --pass-version
                            as on the server
@@ -217,7 +220,7 @@ const CONFIG_CLIENT: &str = "\
   token = \"...\"
   pool = 8
   sni = \"www.bing.com\"
-  server_id = \"...\" | server_cert = \"cert.pem\"
+  server_id = \"...\" | server_cert = \"cert.pem\"   # server_cert needs sni
   no_tls = false
   proxy = \"socks5://proxy:1080\"
   status_addr = \"127.0.0.1:9495\" | no_status = false
@@ -320,6 +323,10 @@ Things that are true, cost nothing to know, and are expensive to discover.
   * --rate is a total for both directions and is shared by every connection on
     the port. A full bucket holds one second of traffic, so short requests are
     never delayed and only sustained transfers converge on the limit.
+  * Without --server-id or --server-cert the client accepts ANY server
+    certificate, so whoever sits in the path can read the token. The client
+    logs the id to pin on its first connection.
+  * --server-cert without --sni is an error, not a retry loop.
   * No token means anyone can attach a tunnel. The server warns at startup.
   * --no-tls is for a LAN or a test. It disables the thing that makes the
     tunnel look like HTTPS.

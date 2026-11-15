@@ -138,7 +138,11 @@ impl TunnelSection {
         if self.remote == 0 {
             bail!("tunnel remote port must not be 0");
         }
-        let mut t = Tunnel::new(self.remote, &self.local, proto);
+        let local = self.local.trim();
+        if local.is_empty() {
+            bail!("tunnel {} has an empty local address", self.remote);
+        }
+        let mut t = Tunnel::new(self.remote, local, proto);
         if let Some(cred) = self.auth.as_deref() {
             if !t.is_http() {
                 bail!("tunnel {} sets auth, which only applies to http tunnels", self.remote);
@@ -161,5 +165,33 @@ impl TunnelSection {
             t.ban = Some(crate::protocol::ban_spec(&rule));
         }
         Ok(t)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn section(local: &str) -> TunnelSection {
+        TunnelSection {
+            remote: 8080,
+            local: local.into(),
+            proto: None,
+            allow: Vec::new(),
+            auth: None,
+            rate: None,
+            max_conns: None,
+            ban: None,
+        }
+    }
+
+    /// The file takes the same shorthand as `-t`, and refuses the same slip:
+    /// an empty address would otherwise only fail once a visitor arrives.
+    #[test]
+    fn a_local_address_is_a_port_an_address_or_an_error() {
+        assert_eq!(section("22").to_tunnel().unwrap().local, "127.0.0.1:22");
+        assert_eq!(section(" 10.0.0.5:80 ").to_tunnel().unwrap().local, "10.0.0.5:80");
+        assert!(section("").to_tunnel().is_err());
+        assert!(section("  ").to_tunnel().is_err());
     }
 }

@@ -15,7 +15,10 @@ sni    = "www.bing.com"          # TLS SNI presented to the network
 # Pin the server by id (printed by the server at startup) - the easy way to
 # defeat MITM without copying a certificate file:
 # server_id = "db59d6c7b0bf612d"
-# server_cert = "cert.pem"       # the file-based alternative
+# server_cert = "cert.pem"       # the file-based alternative; it is checked
+#                                # against `sni`, which must then be a name the
+#                                # certificate carries ("minitunnel" for the
+#                                # server's self-signed one)
 # no_tls = false
 
 # Connect even if the server runs a different version.

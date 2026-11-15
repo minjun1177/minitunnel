@@ -518,7 +518,11 @@ minitunnel server --stats-interval 60 ...
 - **MITM 방지(선택)**: 기본값은 서버 인증서 검증 생략(토큰으로 접근 통제). 더 엄격히 하려면 인증서를 고정한다:
   ```bash
   minitunnel server --cert cert.pem --key key.pem --token s3cret
-  minitunnel client ... --server-cert cert.pem
+  minitunnel client ... --server-cert cert.pem --sni tunnel.example.com
+  ```
+  **Important:** `--server-cert` 는 인증서를 `--sni` 이름으로 검증하므로 **`--sni` 를 반드시 함께 지정**해야 한다(없으면 시작 시 오류). 값은 인증서에 들어 있는 이름이어야 하며, 서버가 자동 생성한 자체 서명 인증서라면 `minitunnel` 이다. 인증서 파일 없이 고정하려면 `--server-id` 를 쓴다(이름 불필요). 둘 다 없으면 클라이언트는 첫 접속 때 고정할 ID를 로그로 알려 준다:
+  ```bash
+  minitunnel client ... --server-id db59d6c7b0bf612d
   ```
 - **버전 확인**: 접속 시 서버와 클라이언트가 서로의 버전을 교환한다. 다르면 서버는 연결을 거부하고 클라이언트는 재접속 없이 종료한다. 버전 차이를 무시하려면 `--pass-version`(설정 파일은 `pass_version = true`)을 지정한다. 검사는 양쪽에서 각각 하므로 **서버와 클라이언트 모두** 지정해야 연결된다.
 - **평문 모드**: `--no-tls` (서버·클라이언트 모두 지정). LAN 테스트 전용, 인터넷 구간엔 쓰지 말 것.
@@ -529,7 +533,7 @@ minitunnel server --stats-interval 60 ...
 
 `minitunnel <명령> --help` 에 나오는 인자 전체다. 모든 명령은 `-h`, `--help`(도움말 출력)를 받고, 최상위에서는 `-V`, `--version`(버전 출력)도 받는다. `-h` 는 요약, `--help` 는 값 문법과 주의사항까지 붙은 긴 도움말이다.
 
-**`--i-am-an-ai`** (별칭 `--i-am-a-ai`) — 사람이 아니라 **에이전트·스크립트가 읽을 도움말**을 출력한다. 아무 명령에나 붙일 수 있고, 붙인 명령의 부분만 출력한다.
+**`--i-am-an-ai`** — 사람이 아니라 **에이전트·스크립트가 읽을 도움말**을 출력한다. 아무 명령에나 붙일 수 있고, 붙인 명령의 부분만 출력한다.
 
 ```bash
 minitunnel --i-am-an-ai            # 전체 (모델 · 값 문법 · 전 옵션 · 설정 파일 · 주의점 · 레시피 · 로그)
@@ -558,7 +562,7 @@ minitunnel service --i-am-an-ai    # 서비스 등록 부분만
 | `--no-status` | off | 카운터 엔드포인트를 아예 열지 않음 |
 | `--identity <IDENTITY>` | (없음) | 자체 서명 인증서를 보존해 재시작해도 서버 ID 유지 |
 | `--pass-version` | off | 클라이언트 버전이 달라도 거부하지 않고 경고만 남김 |
-| `--i-am-an-ai` | off | 에이전트용 도움말 출력 (별칭 `--i-am-a-ai`) |
+| `--i-am-an-ai` | off | 에이전트용 도움말 출력 |
 | `-h`, `--help` | — | 도움말 출력 (`--help` 는 값 문법·주의사항 포함) |
 
 **클라이언트** — `minitunnel client [OPTIONS]`
@@ -579,14 +583,14 @@ minitunnel service --i-am-an-ai    # 서비스 등록 부분만
 | `--proxy <PROXY>` | (없음) | 프록시 경유 `[http://\|socks5://][user:pass@]host:port` |
 | `--pool <POOL>` | `8` | 미리 만들어 둘 유휴 워커 연결 수 (서버가 20초마다 하나씩 생존 확인, 5분마다 교체) |
 | `--sni <SNI>` | `www.bing.com` | 제시할 TLS SNI (HTTPS로 위장) |
-| `--server-cert <SERVER_CERT>` | (없음) | 서버 인증서 고정(PEM), MITM 방지 |
+| `--server-cert <SERVER_CERT>` | (없음) | 서버 인증서 고정(PEM), MITM 방지. **`--sni` 필수** |
 | `--no-tls` | off | TLS 비활성(서버와 일치해야 함) |
 | `--status-addr <STATUS_ADDR>` | 루프백 임의 포트 | JSON 카운터 엔드포인트, 예: `127.0.0.1:9495` (인증 없음) |
 | `--stats-interval <STATS_INTERVAL>` | `0` | N초마다 요약 로그 한 줄 (0=끔) |
 | `--no-status` | off | 카운터 엔드포인트를 아예 열지 않음 |
 | `--server-id <SERVER_ID>` | (없음) | 서버 인증서 해시가 이 ID와 같아야 연결 (인증서 파일 없이 MITM 방지) |
 | `--pass-version` | off | 서버 버전이 달라도 종료하지 않고 경고만 남김 |
-| `--i-am-an-ai` | off | 에이전트용 도움말 출력 (별칭 `--i-am-a-ai`) |
+| `--i-am-an-ai` | off | 에이전트용 도움말 출력 |
 | `-h`, `--help` | — | 도움말 출력 (`--help` 는 값 문법·주의사항 포함) |
 
 -t/-u/-H 중 하나 이상(또는 설정 파일의 `[[client.tunnel]]`)이 필요하다.

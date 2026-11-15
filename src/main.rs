@@ -73,7 +73,7 @@ struct Cli {
     /// Print the help an agent needs instead of the help a person reads:
     /// every value grammar, the defaults, which side enforces what, and the
     /// log lines worth matching. Works after a subcommand too
-    #[arg(long = "i-am-an-ai", alias = "i-am-a-ai", global = true)]
+    #[arg(long = "i-am-an-ai", global = true)]
     i_am_an_ai: bool,
 }
 
@@ -281,7 +281,9 @@ PER-PORT POLICY\n  \
 IDENTIFYING THE SERVER\n  \
   --server takes an address, or the id of a server this machine already talks\n  \
   to (`minitunnel status`), which also pins it. --server-id pins by\n  \
-  fingerprint without a certificate file; --server-cert pins with one."
+  fingerprint without a certificate file; --server-cert pins with one and\n  \
+  checks it against --sni, which then has to be given: a name the\n  \
+  certificate carries (\"minitunnel\" for the server's self-signed one)."
 )]
 struct ClientArgs {
     /// TOML config file; command-line flags win over it
@@ -335,7 +337,9 @@ struct ClientArgs {
     /// TLS SNI to present; blends in as HTTPS [default: www.bing.com]
     #[arg(long)]
     sni: Option<String>,
-    /// Pin the server certificate (PEM); defeats MITM
+    /// Pin the server certificate (PEM); defeats MITM. Needs --sni set to a
+    /// name the certificate carries, since that is the name it is checked
+    /// against ("minitunnel" for the server's self-signed one)
     #[arg(long = "server-cert")]
     server_cert: Option<String>,
     /// Disable TLS (must match the server)
@@ -629,6 +633,9 @@ async fn run_client(a: ClientArgs) -> Result<()> {
         addr
     };
 
+    let pin_cert = a.server_cert.or(file.server_cert);
+    let sni = sni_for(a.sni.or(file.sni), pin_cert.is_some())?;
+
     let proxy = match a.proxy.or(file.proxy) {
         Some(p) => Some(Proxy::parse(&p)?),
         None => None,
@@ -639,8 +646,8 @@ async fn run_client(a: ClientArgs) -> Result<()> {
         token: a.token.or(file.token).unwrap_or_default(),
         tunnels,
         pool: a.pool.or(file.pool).unwrap_or(8).max(1),
-        sni: a.sni.or(file.sni).unwrap_or_else(|| "www.bing.com".into()),
-        pin_cert: a.server_cert.or(file.server_cert),
+        sni,
+        pin_cert,
         no_tls: a.no_tls || file.no_tls.unwrap_or(false),
         proxy,
         status_addr: a.status_addr.or(file.status_addr),
@@ -650,6 +657,22 @@ async fn run_client(a: ClientArgs) -> Result<()> {
         pass_version: a.pass_version || file.pass_version.unwrap_or(false),
     })
     .await
+}
+
+/// The TLS name to present. Left alone it is a harmless-looking default, but a
+/// pinned certificate file is verified against this name, and no certificate
+/// worth pinning is valid for the default — so with one, the name has to be
+/// chosen rather than inherited.
+fn sni_for(sni: Option<String>, pinned_cert: bool) -> Result<String> {
+    match sni {
+        Some(name) => Ok(name),
+        None if pinned_cert => anyhow::bail!(
+            "--server-cert needs --sni: the pinned certificate is checked against the TLS \
+             name, so set --sni to a name it carries (\"minitunnel\" for the server's \
+             self-signed certificate), or pin with --server-id instead, which needs no name"
+        ),
+        None => Ok("www.bing.com".into()),
+    }
 }
 
 async fn run_status(a: StatusArgs) -> Result<()> {
@@ -776,4 +799,27 @@ fn print_status(body: &str) {
     println!("  connections {} active, {} total", s.active, s.total);
     println!("  traffic in  {}", stats::human_bytes(s.bytes_in));
     println!("  traffic out {}", stats::human_bytes(s.bytes_out));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Unpinned, the name is cosmetic and has a default. With a pinned
+    /// certificate file it decides whether the handshake can succeed at all,
+    /// so the default must not be used silently.
+    #[test]
+    fn a_pinned_certificate_needs_an_explicit_sni() {
+        assert_eq!(sni_for(None, false).unwrap(), "www.bing.com");
+        assert_eq!(sni_for(Some("cdn.example".into()), false).unwrap(), "cdn.example");
+        assert_eq!(sni_for(Some("minitunnel".into()), true).unwrap(), "minitunnel");
+        let err = sni_for(None, true).unwrap_err().to_string();
+        assert!(err.contains("--sni") && err.contains("--server-id"), "{err}");
+    }
+
+    #[test]
+    fn the_misspelt_agent_flag_is_gone() {
+        assert!(Cli::try_parse_from(["minitunnel", "--i-am-an-ai"]).is_ok());
+        assert!(Cli::try_parse_from(["minitunnel", "--i-am-a-ai"]).is_err());
+    }
 }
