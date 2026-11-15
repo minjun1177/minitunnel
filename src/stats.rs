@@ -202,9 +202,26 @@ pub async fn serve_status(
     let actual = ln.local_addr().map(|a| a.to_string()).unwrap_or_else(|_| addr.to_string());
     tokio::spawn(async move {
         loop {
-            let Ok((mut sock, _)) = ln.accept().await else { return };
-            let body = stats.snapshot(role).to_json();
+            // A failed accept (a connection that died in the backlog, a
+            // moment without file descriptors) must not end the endpoint for
+            // the rest of the process's life.
+            let mut sock = match ln.accept().await {
+                Ok((sock, _)) => sock,
+                Err(_) => {
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                    continue;
+                }
+            };
+            let stats = stats.clone();
             tokio::spawn(async move {
+                // Take the request in before answering. Closing a socket that
+                // still holds unread bytes sends a reset instead of a clean
+                // close, and a reset can destroy the reply before the caller
+                // has read it.
+                if !read_request_head(&mut sock).await {
+                    return;
+                }
+                let body = stats.snapshot(role).to_json();
                 let resp = format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\
                      Content-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -217,6 +234,31 @@ pub async fn serve_status(
         }
     });
     Some(actual)
+}
+
+/// Reads up to the blank line that ends an HTTP request head. False when the
+/// peer sent nothing usable in time, or far more than a request needs.
+async fn read_request_head(sock: &mut TcpStream) -> bool {
+    use tokio::io::AsyncReadExt;
+    const MAX_HEAD: usize = 8 * 1024;
+    let read = async {
+        let mut head = Vec::new();
+        let mut buf = [0u8; 1024];
+        loop {
+            let n = sock.read(&mut buf).await.ok()?;
+            if n == 0 {
+                return None;
+            }
+            head.extend_from_slice(&buf[..n]);
+            if head.windows(4).any(|w| w == b"\r\n\r\n") || head.windows(2).any(|w| w == b"\n\n") {
+                return Some(());
+            }
+            if head.len() > MAX_HEAD {
+                return None;
+            }
+        }
+    };
+    matches!(tokio::time::timeout(std::time::Duration::from_secs(5), read).await, Ok(Some(())))
 }
 
 /// Logs a one-line summary every `secs` seconds; 0 is off.
@@ -275,6 +317,33 @@ mod tests {
 
         let back = Snapshot::parse(&j);
         assert_eq!((back.role.as_str(), back.clients, back.bytes_in), ("server", 2, 4096));
+    }
+
+    /// Every fetch gets the whole snapshot. The endpoint used to close the
+    /// socket with the request still unread, which makes the kernel answer
+    /// with a reset that can throw away the reply before it is read.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn every_fetch_gets_the_whole_snapshot() {
+        let addr = serve_status(None, Stats::new("ab".repeat(32)), "server").await.unwrap();
+        let mut tasks = Vec::new();
+        for _ in 0..64 {
+            let addr = addr.clone();
+            tasks.push(tokio::spawn(async move {
+                let mut failures = 0;
+                for _ in 0..25 {
+                    match fetch_status(&addr).await {
+                        Ok(body) if Snapshot::parse(&body).role == "server" => {}
+                        _ => failures += 1,
+                    }
+                }
+                failures
+            }));
+        }
+        let mut failures = 0;
+        for t in tasks {
+            failures += t.await.unwrap();
+        }
+        assert_eq!(failures, 0, "{failures} of 1600 fetches came back without a snapshot");
     }
 
     /// `status host:port` can be pointed at anything.
