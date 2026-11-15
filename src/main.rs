@@ -63,7 +63,7 @@ use proxy::Proxy;
         minitunnel server --listen :443 --token s3cret --pass-version\n  \
         minitunnel client --server pub.example.com:443 --token s3cret \\\n    \
             -t 2222=22 --pass-version\n\n\
-        Writing a script or driving this from an agent? `--i-am-an-ai` prints the\n\
+        Writing a script or driving this from an agent? `--i-am-a-ai` prints the\n\
         same ground truth without the prose: value grammars, defaults, which side\n\
         enforces what, and the log lines to match on."
 )]
@@ -73,8 +73,8 @@ struct Cli {
     /// Print the help an agent needs instead of the help a person reads:
     /// every value grammar, the defaults, which side enforces what, and the
     /// log lines worth matching. Works after a subcommand too
-    #[arg(long = "i-am-an-ai", global = true)]
-    i_am_an_ai: bool,
+    #[arg(long = "i-am-a-ai", global = true)]
+    i_am_a_ai: bool,
 }
 
 #[derive(Subcommand)]
@@ -105,7 +105,7 @@ impl Cmd {
 
 #[derive(Args)]
 struct ServiceArgs {
-    // Optional so that `minitunnel service --i-am-an-ai` is answered rather
+    // Optional so that `minitunnel service --i-am-a-ai` is answered rather
     // than refused for want of a subcommand.
     #[command(subcommand)]
     what: Option<ServiceCmd>,
@@ -162,7 +162,7 @@ struct DashboardArgs {
 #[derive(Args)]
 #[command(
     after_help = "Per-client tokens and per-client limits live in the config file.\n\
-        Run with --help for the details, or --i-am-an-ai for the machine-readable form.",
+        Run with --help for the details, or --i-am-a-ai for the machine-readable form.",
     after_long_help = "\
 ADDRESSES\n  \
   --listen and --status-addr take host:port. A bare \":port\" means 0.0.0.0:port.\n\
@@ -248,7 +248,7 @@ struct ServerArgs {
 #[command(
     after_help = "Every --allow-from/--http-auth/--rate/--max-conns/--ban value starts with the\n\
         remote port it applies to. Run with --help for the grammars, or\n\
-        --i-am-an-ai for the machine-readable form.",
+        --i-am-a-ai for the machine-readable form.",
     after_long_help = "\
 TUNNELS\n  \
   -t/-u/-H take REMOTE_PORT=LOCAL_ADDR. A bare local port means loopback, so\n  \
@@ -522,7 +522,7 @@ async fn main() -> Result<()> {
 
     // The agent guide replaces whatever the command would have done, and is
     // scoped to it when one was named.
-    if cli.i_am_an_ai {
+    if cli.i_am_a_ai {
         aihelp::print(cli.cmd.as_ref().map(Cmd::name));
         return Ok(());
     }
@@ -817,9 +817,11 @@ mod tests {
         assert!(err.contains("--sni") && err.contains("--server-id"), "{err}");
     }
 
+    /// One spelling only, so scripts and the guide agree on it.
     #[test]
-    fn the_misspelt_agent_flag_is_gone() {
-        assert!(Cli::try_parse_from(["minitunnel", "--i-am-an-ai"]).is_ok());
-        assert!(Cli::try_parse_from(["minitunnel", "--i-am-a-ai"]).is_err());
+    fn the_agent_flag_has_one_spelling() {
+        assert!(Cli::try_parse_from(["minitunnel", "--i-am-a-ai"]).is_ok());
+        assert!(Cli::try_parse_from(["minitunnel", "client", "--i-am-a-ai"]).is_ok());
+        assert!(Cli::try_parse_from(["minitunnel", "--i-am-an-ai"]).is_err());
     }
 }

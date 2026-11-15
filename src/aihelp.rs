@@ -1,4 +1,4 @@
-//! `--i-am-an-ai`: the same information `--help` carries, written for a reader
+//! `--i-am-a-ai`: the same information `--help` carries, written for a reader
 //! that will act on it without asking a follow-up question.
 //!
 //! What that changes: every value grammar is spelled out, the defaults that
@@ -67,7 +67,7 @@ fn header() -> String {
 MINITUNNEL AGENT GUIDE  (version {VERSION})
 Written for a program. Plain ASCII, stable headings, no colour, no prompts.
 Human-facing help: `minitunnel --help`, `minitunnel <command> --help`.
-Narrow this guide with `minitunnel <command> --i-am-an-ai`.
+Narrow this guide with `minitunnel <command> --i-am-a-ai`.
 
 "
     )
@@ -99,9 +99,9 @@ const COMMANDS: &str = "\
   minitunnel service install|uninstall|status [OPTIONS]   (Linux/systemd only)
   minitunnel help [COMMAND]
 -h/--help works on every command, -V/--version at the top level, and
---i-am-an-ai anywhere: alone it prints all of this, after
+--i-am-a-ai anywhere: alone it prints all of this, after
 a command it prints that command's part.
-A command that needs a subcommand or an argument still answers --i-am-an-ai;
+A command that needs a subcommand or an argument still answers --i-am-a-ai;
 the guide replaces the run, it does not precede it.
 
 ";
