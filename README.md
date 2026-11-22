@@ -54,7 +54,7 @@ sudo apt install -y build-essential cargo
 ./build.sh static      # -> target/<이 머신의 타겟>/release/minitunnel
 ```
 
-`ldd` 의존성이 전혀 없는 정적 바이너리라, 배포 대상 머신에 **Rust도 glibc 버전 걱정도 필요 없다**. 호스트명 해석(DNS, /etc/hosts)도 정상 동작하는 것을 확인했다. (LDAP/SSSD/mDNS 같은 특수 NSS를 쓰는 환경이면 일반 `cargo build --release` 쪽을 쓰면 된다.)
+`ldd` 의존성이 전혀 없는 정적 바이너리라, 배포 대상 머신에 **Rust도, 런타임도 필요 없다**. 호스트명 해석(DNS, /etc/hosts)도 정상 동작하는 것을 확인했다. (LDAP/SSSD/mDNS 같은 특수 NSS를 쓰는 환경이면 일반 `cargo build --release` 쪽을 쓰면 된다.)
 
 타겟은 **빌드하는 머신의 아키텍처**를 따른다(x86_64 머신이면 `x86_64-unknown-linux-gnu`, arm64 머신이면 `aarch64-unknown-linux-gnu`). 다른 아키텍처용으로 만들려면 타겟을 직접 준다 — 이때는 그 타겟의 std뿐 아니라 크로스 링커와 해당 아키텍처의 `libc.a`까지 필요하다:
 
