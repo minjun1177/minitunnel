@@ -3,7 +3,7 @@
 cloudflared 스타일의 **사설(self-hosted) 리버스 터널**. Cloudflare 같은 중간 서비스를 거치지 않고, 내가 가진 공인 IP 서버로 직접 터널을 뚫는다. 기능은 **터널 하나뿐** — 오직 TCP를 실어 나른다.
 
 - **가볍고 빠름**: Rust + Tokio. GC 없음, 릴리스 바이너리 2.4MB(정적 3.5MB), 클라이언트 상주 메모리 ~6MB.
-- **실행에 아무것도 필요 없음**: Rust도, 런타임도 필요 없는 네이티브 실행 파일. `static` 빌드는 공유 라이브러리 의존성이 0이라 아무 x86_64 리눅스에 복사만 하면 돈다.
+- **실행에 아무것도 필요 없음**: Rust도, 런타임도 필요 없는 네이티브 실행 파일. `static` 빌드는 공유 라이브러리 의존성이 0이라 같은 아키텍처의 아무 리눅스에 복사만 하면 돈다.
 - **리눅스 · 윈도우**: 순수 Rust 스택(tokio + rustls)이라 양쪽 모두 동작. OpenSSL·cmake 불필요.
 - **다중 포트 · TCP/UDP/HTTP**: `-t`(TCP), `-u`(UDP), `-H`(HTTP + 접속자 IP 헤더)를 여러 번 줘서 동시에 노출.
 - **포트 차단 우회**: 클라이언트는 **단일 아웃바운드 포트(기본 443) 위 TLS**만 사용 → HTTPS 트래픽처럼 보여 DPI/포트 차단을 우회. 직접 아웃바운드가 아예 막힌 망에서는 **프록시 경유**(`--proxy`) 지원.
@@ -51,16 +51,25 @@ sudo apt install -y build-essential cargo
 ### 어디서나 도는 단일 파일로 빌드
 
 ```bash
-./build.sh static      # -> target/x86_64-unknown-linux-gnu/release/minitunnel
+./build.sh static      # -> target/<이 머신의 타겟>/release/minitunnel
 ```
 
 `ldd` 의존성이 전혀 없는 정적 바이너리라, 배포 대상 머신에 **Rust도 glibc 버전 걱정도 필요 없다**. 호스트명 해석(DNS, /etc/hosts)도 정상 동작하는 것을 확인했다. (LDAP/SSSD/mDNS 같은 특수 NSS를 쓰는 환경이면 일반 `cargo build --release` 쪽을 쓰면 된다.)
+
+타겟은 **빌드하는 머신의 아키텍처**를 따른다(x86_64 머신이면 `x86_64-unknown-linux-gnu`, arm64 머신이면 `aarch64-unknown-linux-gnu`). 다른 아키텍처용으로 만들려면 타겟을 직접 준다 — 이때는 그 타겟의 std뿐 아니라 크로스 링커와 해당 아키텍처의 `libc.a`까지 필요하다:
+
+```bash
+rustup target add x86_64-unknown-linux-gnu
+./build.sh static x86_64-unknown-linux-gnu
+```
+
+> 정적 glibc의 제약: `getaddrinfo`를 쓰는 정적 바이너리는 런타임에 **링크한 glibc와 같은 버전**의 공유 라이브러리를 요구한다. 같은 배포판이면 문제없고, glibc가 다른 머신으로 옮길 때는 DNS 해석이 깨질 수 있다.
 
 ### 윈도우 바이너리
 
 ```bash
 ./build.sh windows     # -> target/x86_64-pc-windows-gnu/release/minitunnel.exe
-./build.sh all         # 리눅스 정적 + 윈도우 → dist/
+./build.sh all         # 리눅스 정적 + 윈도우 → dist/minitunnel-linux-<arch>, dist/minitunnel-windows-amd64.exe
 ```
 
 크로스컴파일에는 rustup이 필요하다. apt로 설치한 rustc는 **호스트 타겟 std만** 포함해서 다른 타겟을 추가할 수 없다:
