@@ -53,9 +53,6 @@ require_target() {
         echo "    rustup target add $target"
         if [ -n "$pkg" ]; then echo "    $pkg"; fi
         echo
-        echo "  A distro-installed std for the host target needs no rustup at all:"
-        echo "    rustup toolchain list   # no rustup? apt install rustc cargo"
-        echo
     } >&2
     exit 1
 }
