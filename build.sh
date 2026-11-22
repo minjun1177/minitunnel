@@ -3,11 +3,17 @@
 #
 #   ./build.sh            release build for this machine (dynamically linked)
 #   ./build.sh static     fully static Linux binary - zero shared-library deps
+#   ./build.sh static <triple>   static Linux binary for another Rust target
 #   ./build.sh windows    Windows .exe (cross-compiled)
 #   ./build.sh all        static Linux + Windows
 #
 # The resulting binaries need no Rust and no runtime on the target machine;
 # Rust compiles to a plain native executable.
+#
+# The static Linux build defaults to the host triple, so it always works on the
+# machine it runs on. A cross target needs that target's std *and* its libc.a,
+# which a distro toolchain does not ship - ask for one explicitly if you have a
+# cross linker set up.
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -18,22 +24,39 @@ if [ -x "$HOME/.cargo/bin/cargo" ]; then
     export PATH="$HOME/.cargo/bin:$PATH"
 fi
 
+host_triple() {
+    rustc -vV | sed -n 's/^host: //p'
+}
+
+# x86_64-unknown-linux-gnu -> amd64, aarch64-... -> arm64
+arch_name() {
+    case "${1%%-*}" in
+        x86_64) echo amd64 ;;
+        aarch64) echo arm64 ;;
+        *) echo "${1%%-*}" ;;
+    esac
+}
+
 have_target() {
     command -v rustup >/dev/null 2>&1 && rustup target list --installed 2>/dev/null | grep -qx "$1"
 }
 
 require_target() {
-    local target=$1 pkg=$2
+    local target=$1 pkg=${2:-}
     if have_target "$target"; then return 0; fi
-    cat >&2 <<MSG
-error: Rust target '$target' is not installed.
-
-  This needs rustup (a distro rustc cannot add targets):
-    curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
-    source "\$HOME/.cargo/env"
-    rustup target add $target
-    $pkg
-MSG
+    {
+        echo "error: Rust target '$target' is not installed."
+        echo
+        echo "  This needs rustup (a distro rustc cannot add targets):"
+        echo "    curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y"
+        echo "    source \"\$HOME/.cargo/env\""
+        echo "    rustup target add $target"
+        if [ -n "$pkg" ]; then echo "    $pkg"; fi
+        echo
+        echo "  A distro-installed std for the host target needs no rustup at all:"
+        echo "    rustup toolchain list   # no rustup? apt install rustc cargo"
+        echo
+    } >&2
     exit 1
 }
 
@@ -42,9 +65,11 @@ build_linux_static() {
     # dependencies at all. Hostname resolution still works (verified against
     # both /etc/hosts and real DNS); only exotic NSS backends (LDAP/SSSD/mDNS)
     # would need the plain dynamic build.
+    local target=${1:-$(host_triple)}
+    require_target "$target"
     RUSTFLAGS="-C target-feature=+crt-static" \
-        cargo build --release --target x86_64-unknown-linux-gnu
-    echo "-> target/x86_64-unknown-linux-gnu/release/minitunnel (static)"
+        cargo build --release --target "$target"
+    echo "-> target/$target/release/minitunnel (static)"
 }
 
 build_windows() {
@@ -60,15 +85,16 @@ build_windows() {
 
 case "${1:-release}" in
 release) cargo build --release; echo "-> target/release/minitunnel" ;;
-static)  build_linux_static ;;
+static)  build_linux_static "${2:-}" ;;
 windows) build_windows ;;
 all)
-    build_linux_static
+    LINUX_TARGET="$(host_triple)"
+    build_linux_static "$LINUX_TARGET"
     build_windows
     mkdir -p dist
-    cp target/x86_64-unknown-linux-gnu/release/minitunnel dist/minitunnel-linux-amd64
+    cp "target/$LINUX_TARGET/release/minitunnel" "dist/minitunnel-linux-$(arch_name "$LINUX_TARGET")"
     cp target/x86_64-pc-windows-gnu/release/minitunnel.exe dist/minitunnel-windows-amd64.exe
     echo "-> dist/"
     ;;
-*) echo "usage: $0 [release|static|windows|all]" >&2; exit 2 ;;
+*) echo "usage: $0 [release|static [target]|windows|all]" >&2; exit 2 ;;
 esac
