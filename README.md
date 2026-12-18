@@ -375,6 +375,7 @@ minitunnel client --server pub.example.com:443 --token s3cret -t 8080=80 --quic
 | 준비 완료까지 (control + worker 8개) | 약 5 RTT, TLS 핸드셰이크 9번 | 약 2.5 RTT, 핸드셰이크 1번 |
 | worker 하나 추가 | TCP + TLS 핸드셰이크 | 스트림 하나 (핸드셰이크 없음) |
 | 겉모습 | TCP 443 위 HTTPS | UDP 443 위 HTTP/3 (ALPN `h3`) |
+| 실측: 시작 → 첫 방문자 응답 (루프백 RTT 50ms, 5회) | 455~458ms | 330~337ms (**약 −125ms ≈ 2.5 RTT**) |
 
 - **한 세션 = QUIC 연결 하나.** control과 모든 worker가 그 안의 스트림이라, 방문자가 몰려 풀을 다시 채울 때도 핸드셰이크가 없다.
 - **방화벽**: 서버에서 그 포트의 **UDP**도 열어야 한다.
