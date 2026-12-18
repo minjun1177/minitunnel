@@ -118,11 +118,11 @@ pub async fn run(cfg: ClientCfg) -> Result<()> {
         None
     } else {
         Some((
-            tlsutil::connector(
+            TlsConnector::from(Arc::new(tlsutil::client_config(
                 cfg.pin_cert.as_deref(),
                 cfg.server_id.clone(),
                 seen_id.clone(),
-            )?,
+            )?)),
             tlsutil::server_name(&cfg.sni)?,
         ))
     };

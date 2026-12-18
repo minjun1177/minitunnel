@@ -19,6 +19,8 @@ clap = { version = "4", features = ["derive"] }
 anyhow = "1"
 # TCP keepalive on the tunnel sockets; already in the tree via tokio.
 socket2 = "0.6"
+# QUIC transport (--quic). Pinned to `ring` like rustls above, so no cmake.
+quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
 
 # `start_paused` in the HTTP timeout tests; not compiled into the binary.
 [dev-dependencies]

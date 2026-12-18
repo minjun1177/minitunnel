@@ -368,9 +368,9 @@ pub async fn run(cfg: ServerCfg) -> Result<()> {
     let (tls, id) = if cfg.no_tls {
         (None, identity::random_hex(32))
     } else {
-        let (acceptor, id) =
-            tlsutil::acceptor(cfg.cert.as_deref(), cfg.key.as_deref(), cfg.identity_file.as_deref())?;
-        (Some(acceptor), id)
+        let (tls, id) =
+            tlsutil::server_config(cfg.cert.as_deref(), cfg.key.as_deref(), cfg.identity_file.as_deref())?;
+        (Some(TlsAcceptor::from(Arc::new(tls))), id)
     };
     let listen = crate::normalize_addr(&cfg.listen);
     let stats = Stats::new(id.clone());

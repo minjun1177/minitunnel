@@ -20,6 +20,7 @@ mod netacl;
 mod protocol;
 mod service;
 mod proxy;
+mod quic;
 mod server;
 mod stats;
 mod stream;

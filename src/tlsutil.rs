@@ -9,7 +9,6 @@ use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
 use rustls::{ClientConfig, DigitallySignedStruct, Error as TlsError, RootCertStore, ServerConfig, SignatureScheme};
 use std::sync::{Arc, Mutex};
-use tokio_rustls::{TlsAcceptor, TlsConnector};
 
 /// Installs the `ring` crypto provider. Safe to call more than once.
 pub fn init_crypto() {
@@ -18,17 +17,18 @@ pub fn init_crypto() {
 
 type Identity = (Vec<CertificateDer<'static>>, PrivateKeyDer<'static>);
 
-/// Builds the server-side TLS acceptor and returns the instance id, which is
-/// the SHA-256 of the certificate.
+/// Builds the server-side TLS config and returns the instance id, which is
+/// the SHA-256 of the certificate. The TCP listener and the QUIC endpoint
+/// each wrap their own copy.
 ///
 /// With no cert/key supplied a self-signed one is used. Pass `identity_file` to
 /// persist it, so the id survives a restart and clients can keep pinning it;
 /// otherwise a fresh certificate — and a new id — is generated each start.
-pub fn acceptor(
+pub fn server_config(
     cert_file: Option<&str>,
     key_file: Option<&str>,
     identity_file: Option<&str>,
-) -> Result<(TlsAcceptor, String)> {
+) -> Result<(ServerConfig, String)> {
     let (certs, key) = match (cert_file, key_file) {
         (Some(c), Some(k)) => load_pem(c, k)?,
         _ => match identity_file {
@@ -41,7 +41,7 @@ pub fn acceptor(
         .with_no_client_auth()
         .with_single_cert(certs, key)
         .context("building server TLS config")?;
-    Ok((TlsAcceptor::from(Arc::new(cfg)), id))
+    Ok((cfg, id))
 }
 
 /// Loads the stored identity certificate, creating it on first use.
@@ -73,7 +73,7 @@ fn write_private(path: &str, bytes: &[u8]) -> std::io::Result<()> {
     std::fs::write(path, bytes)
 }
 
-/// Builds the client-side TLS connector.
+/// Builds the client-side TLS config, for a TCP connector or a QUIC endpoint.
 ///
 /// `pin_cert` is a PEM file the server's chain must verify against. `pin_id`
 /// is a server id (certificate fingerprint, possibly abbreviated) that the
@@ -81,11 +81,11 @@ fn write_private(path: &str, bytes: &[u8]) -> std::io::Result<()> {
 /// certificate file. With neither, any certificate is accepted (fine for a
 /// token-authed private tunnel, but pinning defeats MITM). `observed`
 /// receives the id actually presented, so the caller can display it.
-pub fn connector(
+pub fn client_config(
     pin_cert: Option<&str>,
     pin_id: Option<String>,
     observed: Arc<Mutex<Option<String>>>,
-) -> Result<TlsConnector> {
+) -> Result<ClientConfig> {
     if pin_cert.is_some() && pin_id.is_some() {
         return Err(anyhow!("use either --server-cert or --server-id, not both"));
     }
@@ -123,7 +123,7 @@ pub fn connector(
                 .with_no_client_auth()
         }
     };
-    Ok(TlsConnector::from(Arc::new(cfg)))
+    Ok(cfg)
 }
 
 /// Parses an SNI hostname into the owned form rustls wants.
