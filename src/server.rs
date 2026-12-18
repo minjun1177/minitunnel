@@ -68,6 +68,8 @@ pub struct ServerCfg {
     pub allow: Vec<String>,
     /// Named clients, each with its own token and limits.
     pub clients: Vec<crate::config::ClientAuthSection>,
+    /// Also accept clients over QUIC, on UDP at the same address as `listen`.
+    pub quic: bool,
 }
 
 /// One named client the server accepts, with its token already parsed into the
@@ -365,13 +367,17 @@ impl Server {
 }
 
 pub async fn run(cfg: ServerCfg) -> Result<()> {
-    let (tls, id) = if cfg.no_tls {
+    let (tls_cfg, id) = if cfg.no_tls {
         (None, identity::random_hex(32))
     } else {
         let (tls, id) =
             tlsutil::server_config(cfg.cert.as_deref(), cfg.key.as_deref(), cfg.identity_file.as_deref())?;
-        (Some(TlsAcceptor::from(Arc::new(tls))), id)
+        (Some(tls), id)
     };
+    if cfg.quic && tls_cfg.is_none() {
+        anyhow::bail!("--quic needs TLS (QUIC always encrypts); drop --no-tls or --quic");
+    }
+    let tls = tls_cfg.clone().map(|c| TlsAcceptor::from(Arc::new(c)));
     let listen = crate::normalize_addr(&cfg.listen);
     let stats = Stats::new(id.clone());
 
@@ -437,6 +443,14 @@ pub async fn run(cfg: ServerCfg) -> Result<()> {
     let ln = TcpListener::bind(&listen).await.with_context(|| format!("listen on {listen}"))?;
     let mode = if srv.tls.is_some() { "TLS" } else { "plaintext" };
     log!("server listening on {listen} ({mode}) for control + worker connections");
+    if let Some(tls) = tls_cfg.filter(|_| srv.cfg.quic) {
+        // The TCP listener's real address, so a `:0` listen gets one port
+        // number for both transports.
+        let at = ln.local_addr()?;
+        let endpoint = crate::quic::server_endpoint(at, tls)?;
+        log!("also listening on udp {at} (QUIC)");
+        tokio::spawn(serve_quic(srv.clone(), endpoint));
+    }
     log!("server id {}  (full: {id})", identity::short(&id));
     if let Some(a) = &status_bound {
         log!("status: minitunnel status {}   (endpoint http://{a})", identity::short(&id));
@@ -491,16 +505,49 @@ pub async fn run(cfg: ServerCfg) -> Result<()> {
     }
 }
 
-/// Completes the TLS handshake, reads the opening frame, and dispatches.
+/// Completes the TLS handshake and hands the connection to `dispatch`.
 async fn handle_conn(srv: Arc<Server>, tcp: TcpStream, from: IpAddr) {
-    let mut conn: Conn = match &srv.tls {
+    let conn: Conn = match &srv.tls {
         Some(acceptor) => match timeout(HANDSHAKE_TIMEOUT, acceptor.accept(tcp)).await {
             Ok(Ok(s)) => Box::new(s),
             _ => return,
         },
         None => Box::new(tcp),
     };
+    dispatch(srv, conn, from).await
+}
 
+/// Accepts QUIC clients. Each stream on a connection is a control or worker
+/// connection of its own and goes through `dispatch`, like a TLS connection.
+async fn serve_quic(srv: Arc<Server>, endpoint: quinn::Endpoint) {
+    while let Some(incoming) = endpoint.accept().await {
+        let from = incoming.remote_address().ip();
+        // Checked before the handshake, as on TCP: an address that is not
+        // welcome costs one datagram and gets no answer.
+        if !srv.allow.allows(from) {
+            if let Some(more) = srv.refused.ready() {
+                log!("refused tunnel connection from {from}{}", and_more(more));
+            }
+            incoming.ignore();
+            continue;
+        }
+        let srv = srv.clone();
+        tokio::spawn(async move {
+            let Ok(connecting) = incoming.accept() else { return };
+            let conn = match timeout(HANDSHAKE_TIMEOUT, connecting).await {
+                Ok(Ok(c)) => c,
+                _ => return,
+            };
+            while let Some(stream) = crate::quic::accept(&conn).await {
+                tokio::spawn(dispatch(srv.clone(), stream, from));
+            }
+        });
+    }
+}
+
+/// Reads a connection's opening frame, checks who is calling, and hands the
+/// connection to the control or worker path.
+async fn dispatch(srv: Arc<Server>, mut conn: Conn, from: IpAddr) {
     // Bound how long a peer may take to identify itself, so port scanners and
     // stalled connections do not accumulate.
     let msg = match timeout(HANDSHAKE_TIMEOUT, read_msg(&mut conn)).await {
@@ -1150,6 +1197,7 @@ mod tests {
                 pass_version: false,
                 allow: Vec::new(),
                 clients: Vec::new(),
+                quic: false,
             },
             tls: None,
             sessions: Mutex::new(HashMap::new()),
@@ -1277,6 +1325,79 @@ mod tests {
 
         let none = port_policy(None, SharedLimits::default());
         assert!(none.rates().is_empty(), "no limits means nothing to charge");
+    }
+
+    /// A server answering QUIC on loopback, with `--allow` set to `allow`.
+    async fn quic_server(token: &str, allow: &[&str]) -> (Arc<Server>, SocketAddr) {
+        crate::tlsutil::init_crypto();
+        let mut s = server(token, Vec::new());
+        s.allow = Acl::parse(allow).unwrap();
+        let srv = Arc::new(s);
+        let (tls, _) = crate::tlsutil::server_config(None, None, None).unwrap();
+        let ep = crate::quic::server_endpoint("127.0.0.1:0".parse().unwrap(), tls).unwrap();
+        let addr = ep.local_addr().unwrap();
+        tokio::spawn(serve_quic(srv.clone(), ep));
+        (srv, addr)
+    }
+
+    async fn quic_dial(
+        addr: SocketAddr,
+        wait: Duration,
+    ) -> Result<(quinn::Endpoint, quinn::Connection)> {
+        let tls = crate::tlsutil::client_config(None, None, Arc::new(Mutex::new(None)))?;
+        crate::quic::connect(&addr.to_string(), "www.bing.com", tls, wait).await
+    }
+
+    fn free_tcp_port() -> u16 {
+        std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+    }
+
+    #[tokio::test]
+    async fn quic_stream_with_a_bad_token_is_refused() {
+        let (_srv, addr) = quic_server("right", &[]).await;
+        let (_ep, conn) = quic_dial(addr, Duration::from_secs(2)).await.unwrap();
+        let mut c = crate::quic::open(&conn).await.unwrap();
+        write_msg(&mut c, &Msg::control("wrong", vec![])).await.unwrap();
+        let ack = read_msg(&mut c).await.unwrap();
+        assert!(!ack.ok);
+        assert_eq!(ack.error, "authentication failed");
+    }
+
+    /// The control stream opens a session and binds its port; a worker stream
+    /// on the same connection then parks in that session's pool.
+    #[tokio::test]
+    async fn quic_control_stream_opens_a_session() {
+        let (srv, addr) = quic_server("tok", &[]).await;
+        let (_ep, conn) = quic_dial(addr, Duration::from_secs(2)).await.unwrap();
+        let rport = free_tcp_port();
+
+        let mut control = crate::quic::open(&conn).await.unwrap();
+        let tunnel = crate::protocol::Tunnel::new(rport, "9", "tcp");
+        write_msg(&mut control, &Msg::control("tok", vec![tunnel])).await.unwrap();
+        let ack = read_msg(&mut control).await.unwrap();
+        assert!(ack.ok, "{}", ack.error);
+        assert_eq!(ack.bound, vec![rport]);
+        let sess = srv.sessions.lock().unwrap().get(&ack.sid).cloned().expect("a session");
+
+        let mut worker = crate::quic::open(&conn).await.unwrap();
+        write_msg(&mut worker, &Msg::worker("tok", &ack.sid)).await.unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while sess.idle_count() == 0 {
+            assert!(Instant::now() < deadline, "the worker never reached the pool");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(sess.idle_count(), 1);
+    }
+
+    /// Refused before the handshake, as on TCP: the peer hears nothing.
+    #[tokio::test]
+    async fn quic_drops_a_peer_outside_the_allow_list() {
+        let (_srv, addr) = quic_server("tok", &["203.0.113.0/24"]).await;
+        assert!(quic_dial(addr, Duration::from_millis(500)).await.is_err());
+        // The same server with loopback allowed answers, so the refusal above
+        // came from the list.
+        let (_srv, addr) = quic_server("tok", &["127.0.0.0/8"]).await;
+        assert!(quic_dial(addr, Duration::from_secs(2)).await.is_ok());
     }
 
     /// A session with three parked workers, each tagged with a byte its peer

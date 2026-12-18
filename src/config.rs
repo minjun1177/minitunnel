@@ -26,6 +26,8 @@ pub struct ServerSection {
     pub cert: Option<String>,
     pub key: Option<String>,
     pub no_tls: Option<bool>,
+    /// Also accept clients over QUIC (UDP) on the listen port.
+    pub quic: Option<bool>,
     pub status_addr: Option<String>,
     pub stats_interval: Option<u64>,
     pub no_status: Option<bool>,

@@ -221,6 +221,9 @@ struct ServerArgs {
     /// Disable TLS (LAN/testing only)
     #[arg(long = "no-tls")]
     no_tls: bool,
+    /// Also accept clients over QUIC (UDP) on the same port as --listen
+    #[arg(long)]
+    quic: bool,
     /// Only let these addresses reach the tunnel port at all: CIDR or address,
     /// e.g. --allow 203.0.113.0/24 (repeatable). Checked before the TLS
     /// handshake, so anyone else is dropped without a word
@@ -584,6 +587,7 @@ async fn run_server(a: ServerArgs) -> Result<()> {
         pass_version: a.pass_version || file.pass_version.unwrap_or(false),
         allow: if a.allow.is_empty() { file.allow.unwrap_or_default() } else { a.allow },
         clients: file.client,
+        quic: a.quic || file.quic.unwrap_or(false),
     })
     .await
 }

@@ -137,6 +137,9 @@ const SERVER: &str = "\
   --identity PATH          persist the self-signed cert so the server id
                            survives a restart
   --no-tls                 plaintext tunnel; the client needs it too
+  --quic                   ALSO accept clients over QUIC on UDP at the
+                           --listen port; TCP keeps working. Needs TLS, and
+                           that UDP port open in the firewall.
   --allow CIDR             REPEATABLE. Who may reach the TUNNEL port at all.
                            Checked BEFORE the TLS handshake: a refused address
                            gets no reply, not an error.
@@ -194,6 +197,7 @@ TOML. Keys mirror the flags; underscores, not dashes.
   token = \"...\"              # string
   cert/key/identity = \"...\"  # paths
   no_tls = false             # bool
+  quic = false               # bool
   allow = [\"203.0.113.0/24\"] # array of CIDR
   status_addr = \"127.0.0.1:9494\"
   no_status = false
