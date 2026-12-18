@@ -74,6 +74,8 @@ pub struct ClientSection {
     pub sni: Option<String>,
     pub server_cert: Option<String>,
     pub no_tls: Option<bool>,
+    /// Reach the server over QUIC instead of TCP+TLS.
+    pub quic: Option<bool>,
     pub proxy: Option<String>,
     pub status_addr: Option<String>,
     pub stats_interval: Option<u64>,

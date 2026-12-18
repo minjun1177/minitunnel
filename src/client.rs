@@ -46,6 +46,9 @@ pub struct ClientCfg {
     pub server_id: Option<String>,
     /// Keep going when the server's version differs from ours.
     pub pass_version: bool,
+    /// Reach the server over QUIC: one handshake per session, and every
+    /// worker is a stream on that one connection.
+    pub quic: bool,
 }
 
 /// A version disagreement will not fix itself by reconnecting, so it ends the
@@ -72,6 +75,8 @@ struct State {
     /// remote UDP port -> local address
     udp_routes: HashMap<u16, String>,
     tls: Option<(TlsConnector, ServerName<'static>)>,
+    /// The session's QUIC connection; workers open their streams on it.
+    quic: Option<quinn::Connection>,
     sid: String,
     counts: Mutex<Counts>,
     stats: Arc<Stats>,
@@ -114,25 +119,33 @@ pub async fn run(cfg: ClientCfg) -> Result<()> {
 
     // Filled in by the TLS verifier with the id the server actually presented.
     let seen_id: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
-    let tls = if cfg.no_tls {
+    if cfg.quic && cfg.no_tls {
+        bail!("--quic needs TLS (QUIC always encrypts); drop --no-tls or --quic");
+    }
+    if cfg.quic && cfg.proxy.is_some() {
+        bail!("--quic cannot go through --proxy: proxies carry TCP only; drop one of them");
+    }
+    let tls_cfg = if cfg.no_tls {
         None
     } else {
-        Some((
-            TlsConnector::from(Arc::new(tlsutil::client_config(
-                cfg.pin_cert.as_deref(),
-                cfg.server_id.clone(),
-                seen_id.clone(),
-            )?)),
-            tlsutil::server_name(&cfg.sni)?,
-        ))
+        Some(tlsutil::client_config(cfg.pin_cert.as_deref(), cfg.server_id.clone(), seen_id.clone())?)
     };
+    // QUIC takes the rustls config as it is; TCP wraps it in a connector.
+    let (tls, quic_tls) = match tls_cfg {
+        Some(c) if cfg.quic => (None, Some(c)),
+        Some(c) => (Some((TlsConnector::from(Arc::new(c)), tlsutil::server_name(&cfg.sni)?)), None),
+        None => (None, None),
+    };
+    if cfg.quic {
+        log!("reaching {} over QUIC (UDP)", cfg.server);
+    }
     if let Some(want) = &cfg.server_id {
         log!("pinning server id {want}");
     }
 
     let mut backoff = Duration::from_secs(1);
     loop {
-        match run_once(&cfg, &tls, &stats, &seen_id, &base_entry).await {
+        match run_once(&cfg, &tls, &quic_tls, &stats, &seen_id, &base_entry).await {
             Ok(()) => backoff = Duration::from_secs(1),
             Err(e) if e.is::<VersionMismatch>() => {
                 stats.up.store(false, Ordering::Relaxed);
@@ -201,11 +214,20 @@ fn split_hostport(addr: &str) -> Result<(&str, u16)> {
 async fn run_once(
     cfg: &ClientCfg,
     tls: &Option<(TlsConnector, ServerName<'static>)>,
+    quic_tls: &Option<rustls::ClientConfig>,
     stats: &Arc<Stats>,
     seen_id: &Arc<Mutex<Option<String>>>,
     base_entry: &identity::Entry,
 ) -> Result<()> {
-    let mut conn = dial(&cfg.server, &cfg.proxy, tls).await?;
+    // The endpoint is held for the whole session: its connection lives on it.
+    let (_endpoint, quic, mut conn) = match quic_tls {
+        Some(t) => {
+            let (ep, q) = crate::quic::connect(&cfg.server, &cfg.sni, t.clone(), DIAL_TIMEOUT).await?;
+            let control = crate::quic::open(&q).await?;
+            (Some(ep), Some(q), control)
+        }
+        None => (None, None, dial(&cfg.server, &cfg.proxy, tls).await?),
+    };
 
     write_msg(&mut conn, &Msg::control(&cfg.token, cfg.tunnels.clone()))
         .await
@@ -280,6 +302,7 @@ async fn run_once(
         tcp_routes: routes(&cfg.tunnels, false),
         udp_routes: routes(&cfg.tunnels, true),
         tls: tls.clone(),
+        quic: quic.clone(),
         sid: ack.sid,
         counts: Mutex::new(Counts::default()),
         stats: stats.clone(),
@@ -288,6 +311,10 @@ async fn run_once(
     refill(&state);
 
     let result = control_loop(conn, &state).await;
+    if let Some(q) = &quic {
+        // Ends every parked worker stream with the session, at once.
+        q.close(0u32.into(), b"session over");
+    }
 
     // Tear the pool down so stale workers do not linger against a dead session.
     state.counts.lock().unwrap().stopped = true;
@@ -354,7 +381,11 @@ fn refill(state: &Arc<State>) {
 async fn worker(state: Arc<State>) {
     let mut shutdown = state.shutdown.subscribe();
 
-    let mut conn = match dial(&state.server, &state.proxy, &state.tls).await {
+    let dialed = match &state.quic {
+        Some(q) => crate::quic::open(q).await,
+        None => dial(&state.server, &state.proxy, &state.tls).await,
+    };
+    let mut conn = match dialed {
         Ok(mut c) => match write_msg(&mut c, &Msg::worker(&state.token, &state.sid)).await {
             Ok(()) => c,
             Err(_) => return fail_pending(&state).await,

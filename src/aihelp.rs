@@ -182,6 +182,10 @@ const CLIENT: &str = "\
                            must be one the certificate carries (\"minitunnel\"
                            for the server's self-signed one). No default.
   --no-tls                 plaintext tunnel; the server needs it too
+  --quic                   reach the server over QUIC (UDP) instead of TCP:
+                           one handshake per session, so a faster start. The
+                           server needs --quic too. Not with --no-tls or
+                           --proxy. No fallback to TCP if UDP is blocked.
   --status-addr / --no-status / --stats-interval / --pass-version
                            as on the server
 At least one tunnel is required, from flags or from the config file.
@@ -226,6 +230,7 @@ const CONFIG_CLIENT: &str = "\
   sni = \"www.bing.com\"
   server_id = \"...\" | server_cert = \"cert.pem\"   # server_cert needs sni
   no_tls = false
+  quic = false
   proxy = \"socks5://proxy:1080\"
   status_addr = \"127.0.0.1:9495\" | no_status = false
   stats_interval = 60

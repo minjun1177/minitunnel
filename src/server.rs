@@ -1400,6 +1400,62 @@ mod tests {
         assert!(quic_dial(addr, Duration::from_secs(2)).await.is_ok());
     }
 
+    /// A visitor's bytes make the whole trip through a client that dials over
+    /// QUIC. The server here has no TCP listener at all, so the trip cannot
+    /// have taken the TCP transport.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_visitor_reaches_the_local_service_through_a_quic_tunnel() {
+        // client::run registers itself; keep that out of the real registry.
+        let reg = std::env::temp_dir().join(format!("mt-quic-test-{}", std::process::id()));
+        std::env::set_var("XDG_RUNTIME_DIR", &reg);
+
+        let echo = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let echo_port = echo.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            loop {
+                let (mut s, _) = echo.accept().await.unwrap();
+                tokio::spawn(async move {
+                    let (mut r, mut w) = s.split();
+                    let _ = tokio::io::copy(&mut r, &mut w).await;
+                });
+            }
+        });
+
+        let (_srv, addr) = quic_server("tok", &[]).await;
+        let rport = free_tcp_port();
+        let client = tokio::spawn(crate::client::run(crate::client::ClientCfg {
+            server: addr.to_string(),
+            token: "tok".into(),
+            tunnels: vec![crate::protocol::Tunnel::new(rport, &echo_port.to_string(), "tcp")],
+            pool: 2,
+            sni: "www.bing.com".into(),
+            pin_cert: None,
+            no_tls: false,
+            proxy: None,
+            status_addr: None,
+            no_status: true,
+            stats_interval: 0,
+            server_id: None,
+            pass_version: false,
+            quic: true,
+        }));
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let reply = loop {
+            assert!(Instant::now() < deadline, "no echo through the tunnel within 5 s");
+            if let Ok(mut v) = TcpStream::connect(("127.0.0.1", rport)).await {
+                let mut buf = [0u8; 5];
+                if v.write_all(b"hello").await.is_ok() && v.read_exact(&mut buf).await.is_ok() {
+                    break buf;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        };
+        assert_eq!(&reply, b"hello");
+        client.abort();
+        let _ = std::fs::remove_dir_all(&reg);
+    }
+
     /// A session with three parked workers, each tagged with a byte its peer
     /// sent before it was parked, so we can tell which one comes back.
     async fn parked_trio() -> (Arc<Session>, Vec<tokio::io::DuplexStream>) {

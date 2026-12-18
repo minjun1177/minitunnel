@@ -349,6 +349,10 @@ struct ClientArgs {
     /// Disable TLS (must match the server)
     #[arg(long = "no-tls")]
     no_tls: bool,
+    /// Connect over QUIC (UDP) instead of TCP+TLS: faster start, but some
+    /// networks block UDP. The server needs --quic too
+    #[arg(long)]
+    quic: bool,
     /// Serve JSON counters here, e.g. 127.0.0.1:9495 (no authentication)
     #[arg(long = "status-addr")]
     status_addr: Option<String>,
@@ -573,13 +577,16 @@ async fn run_server(a: ServerArgs) -> Result<()> {
         Some(p) => config::File::load(p)?.server.unwrap_or_default(),
         None => Default::default(),
     };
+    let quic = a.quic || file.quic.unwrap_or(false);
+    let no_tls = a.no_tls || file.no_tls.unwrap_or(false);
+    check_quic(quic, no_tls, false)?;
     server::run(server::ServerCfg {
         listen: a.listen.or(file.listen).unwrap_or_else(|| ":443".into()),
         bind: a.bind.or(file.bind).unwrap_or_else(|| "0.0.0.0".into()),
         token: a.token.or(file.token).unwrap_or_default(),
         cert: a.cert.or(file.cert),
         key: a.key.or(file.key),
-        no_tls: a.no_tls || file.no_tls.unwrap_or(false),
+        no_tls,
         status_addr: a.status_addr.or(file.status_addr),
         no_status: a.no_status || file.no_status.unwrap_or(false),
         stats_interval: a.stats_interval.or(file.stats_interval).unwrap_or(0),
@@ -587,7 +594,7 @@ async fn run_server(a: ServerArgs) -> Result<()> {
         pass_version: a.pass_version || file.pass_version.unwrap_or(false),
         allow: if a.allow.is_empty() { file.allow.unwrap_or_default() } else { a.allow },
         clients: file.client,
-        quic: a.quic || file.quic.unwrap_or(false),
+        quic,
     })
     .await
 }
@@ -645,6 +652,9 @@ async fn run_client(a: ClientArgs) -> Result<()> {
         Some(p) => Some(Proxy::parse(&p)?),
         None => None,
     };
+    let quic = a.quic || file.quic.unwrap_or(false);
+    let no_tls = a.no_tls || file.no_tls.unwrap_or(false);
+    check_quic(quic, no_tls, proxy.is_some())?;
 
     client::run(client::ClientCfg {
         server,
@@ -653,15 +663,28 @@ async fn run_client(a: ClientArgs) -> Result<()> {
         pool: a.pool.or(file.pool).unwrap_or(8).max(1),
         sni,
         pin_cert,
-        no_tls: a.no_tls || file.no_tls.unwrap_or(false),
+        no_tls,
         proxy,
         status_addr: a.status_addr.or(file.status_addr),
         no_status: a.no_status || file.no_status.unwrap_or(false),
         stats_interval: a.stats_interval.or(file.stats_interval).unwrap_or(0),
         server_id,
         pass_version: a.pass_version || file.pass_version.unwrap_or(false),
+        quic,
     })
     .await
+}
+
+/// QUIC is TLS 1.3 over UDP, so it cannot run in plaintext or through a proxy
+/// that only relays TCP. Said at startup rather than at the first dial.
+fn check_quic(quic: bool, no_tls: bool, proxy: bool) -> Result<()> {
+    if quic && no_tls {
+        anyhow::bail!("--quic needs TLS (QUIC always encrypts); drop --no-tls or --quic");
+    }
+    if quic && proxy {
+        anyhow::bail!("--quic cannot go through --proxy: proxies carry TCP only; drop one of them");
+    }
+    Ok(())
 }
 
 /// The TLS name to present. Left alone it is a harmless-looking default, but a
@@ -820,6 +843,21 @@ mod tests {
         assert_eq!(sni_for(Some("minitunnel".into()), true).unwrap(), "minitunnel");
         let err = sni_for(None, true).unwrap_err().to_string();
         assert!(err.contains("--sni") && err.contains("--server-id"), "{err}");
+    }
+
+    #[test]
+    fn quic_refuses_no_tls_and_proxy() {
+        assert!(check_quic(false, true, true).is_ok(), "off means no opinion");
+        assert!(check_quic(true, false, false).is_ok());
+        assert!(check_quic(true, true, false).unwrap_err().to_string().contains("--no-tls"));
+        assert!(check_quic(true, false, true).unwrap_err().to_string().contains("--proxy"));
+    }
+
+    #[test]
+    fn the_quic_flag_parses_on_both_sides() {
+        assert!(Cli::try_parse_from(["minitunnel", "server", "--quic"]).is_ok());
+        let client = Cli::try_parse_from(["minitunnel", "client", "--quic"]).unwrap();
+        assert!(matches!(client.cmd, Some(Cmd::Client(ClientArgs { quic: true, .. }))));
     }
 
     /// One spelling only, so scripts and the guide agree on it.
