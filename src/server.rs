@@ -1456,6 +1456,57 @@ mod tests {
         let _ = std::fs::remove_dir_all(&reg);
     }
 
+    /// A QUIC client told to stop says so on the wire, so the server lets go
+    /// of its session and ports at once. Nothing else would tell it: a dead
+    /// process leaves no FIN on UDP, and the session would hold the client's
+    /// ports for the whole idle timeout, locking out its own restart.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_stopping_quic_client_frees_its_session_at_once() {
+        let reg = std::env::temp_dir().join(format!("mt-quic-test-{}", std::process::id()));
+        std::env::set_var("XDG_RUNTIME_DIR", &reg);
+
+        let (srv, addr) = quic_server("tok", &[]).await;
+        let rport = free_tcp_port();
+        let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+        let client = tokio::spawn(crate::client::run_until(
+            crate::client::ClientCfg {
+                server: addr.to_string(),
+                token: "tok".into(),
+                tunnels: vec![crate::protocol::Tunnel::new(rport, "9", "tcp")],
+                pool: 2,
+                sni: "www.bing.com".into(),
+                pin_cert: None,
+                no_tls: false,
+                proxy: None,
+                status_addr: None,
+                no_status: true,
+                stats_interval: 0,
+                server_id: None,
+                pass_version: false,
+                quic: true,
+            },
+            async {
+                let _ = stop_rx.await;
+            },
+        ));
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while srv.sessions.lock().unwrap().is_empty() {
+            assert!(Instant::now() < deadline, "the client never opened a session");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        stop_tx.send(()).unwrap();
+        let ended = tokio::time::timeout(Duration::from_secs(3), client).await;
+        assert!(matches!(ended, Ok(Ok(Ok(())))), "the client stops cleanly when asked");
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !srv.sessions.lock().unwrap().is_empty() {
+            assert!(Instant::now() < deadline, "the session outlived its client");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let _ = std::fs::remove_dir_all(&reg);
+    }
+
     /// A session with three parked workers, each tagged with a byte its peer
     /// sent before it was parked, so we can tell which one comes back.
     async fn parked_trio() -> (Arc<Session>, Vec<tokio::io::DuplexStream>) {

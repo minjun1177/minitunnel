@@ -382,6 +382,7 @@ minitunnel client --server pub.example.com:443 --token s3cret -t 8080=80 --quic
 - **함께 쓸 수 없는 옵션**: `--no-tls`(QUIC은 항상 암호화), `--proxy`(프록시는 TCP만 나른다). 시작할 때 거부한다.
 - 인증서, `--server-id`/`--server-cert` 고정, `--allow`(핸드셰이크 전 판정)는 TCP와 똑같이 적용된다.
 - 0-RTT 재접속은 쓰지 않는다(첫 패킷에 토큰이 실리는데 0-RTT 데이터는 재전송 공격이 가능하다).
+- **종료**: QUIC 클라이언트는 Ctrl+C·SIGTERM(`kill`, `systemctl stop`)을 받으면 서버에 세션 종료를 알리고 끝난다. 그래서 재시작해도 공개 포트가 바로 풀린다. 단 `kill -9`·크래시·전원 차단처럼 알릴 틈이 없으면, 서버는 QUIC idle timeout(30초) 동안 세션과 포트를 붙잡고 있다(UDP에는 TCP의 FIN/RST가 없다).
 
 ---
 

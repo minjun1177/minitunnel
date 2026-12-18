@@ -27,6 +27,8 @@ const LOCAL_DIAL_TIMEOUT: Duration = Duration::from_secs(10);
 const PING_INTERVAL: Duration = Duration::from_secs(15);
 const CONTROL_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_BACKOFF: Duration = Duration::from_secs(30);
+/// How long a stopping QUIC client waits for its goodbye to go out.
+const QUIC_CLOSE_WAIT: Duration = Duration::from_secs(1);
 
 pub struct ClientCfg {
     pub server: String,
@@ -92,6 +94,54 @@ struct Counts {
 }
 
 pub async fn run(cfg: ClientCfg) -> Result<()> {
+    if cfg.quic {
+        run_until(cfg, stop_requested()).await
+    } else {
+        serve(cfg, Arc::default()).await
+    }
+}
+
+/// Runs the client until `stop` resolves, then tells the server over QUIC
+/// that the session is over. On TCP the kernel does that when the process
+/// dies; on UDP nothing does, and the server would hold this client's ports
+/// until the idle timeout, locking out its own restart.
+pub async fn run_until(cfg: ClientCfg, stop: impl std::future::Future<Output = ()>) -> Result<()> {
+    let live: Arc<Mutex<Option<quinn::Endpoint>>> = Arc::default();
+    tokio::select! {
+        r = serve(cfg, live.clone()) => r,
+        _ = stop => {
+            let endpoint = live.lock().unwrap().take();
+            if let Some(ep) = endpoint {
+                ep.close(0u32.into(), b"client stopping");
+                let _ = timeout(QUIC_CLOSE_WAIT, ep.wait_idle()).await;
+            }
+            Ok(())
+        }
+    }
+}
+
+/// Resolves on Ctrl+C, or on SIGTERM (`kill`, `systemctl stop`) on Unix.
+async fn stop_requested() {
+    async fn ctrl_c() {
+        // Without a handler there is nothing to wait for; never resolve.
+        if tokio::signal::ctrl_c().await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    }
+    #[cfg(unix)]
+    if let Ok(mut term) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+        tokio::select! {
+            _ = term.recv() => {}
+            _ = ctrl_c() => {}
+        }
+        return;
+    }
+    ctrl_c().await
+}
+
+/// The client proper: connects, serves, and reconnects for as long as it runs.
+/// The QUIC endpoint in use, if any, is kept in `live` for `run_until`.
+async fn serve(cfg: ClientCfg, live: Arc<Mutex<Option<quinn::Endpoint>>>) -> Result<()> {
     let id = identity::random_hex(32);
     let stats = Stats::new(id.clone());
 
@@ -145,7 +195,7 @@ pub async fn run(cfg: ClientCfg) -> Result<()> {
 
     let mut backoff = Duration::from_secs(1);
     loop {
-        match run_once(&cfg, &tls, &quic_tls, &stats, &seen_id, &base_entry).await {
+        match run_once(&cfg, &tls, &quic_tls, &stats, &seen_id, &base_entry, &live).await {
             Ok(()) => backoff = Duration::from_secs(1),
             Err(e) if e.is::<VersionMismatch>() => {
                 stats.up.store(false, Ordering::Relaxed);
@@ -218,11 +268,13 @@ async fn run_once(
     stats: &Arc<Stats>,
     seen_id: &Arc<Mutex<Option<String>>>,
     base_entry: &identity::Entry,
+    live: &Mutex<Option<quinn::Endpoint>>,
 ) -> Result<()> {
     // The endpoint is held for the whole session: its connection lives on it.
     let (_endpoint, quic, mut conn) = match quic_tls {
         Some(t) => {
             let (ep, q) = crate::quic::connect(&cfg.server, &cfg.sni, t.clone(), DIAL_TIMEOUT).await?;
+            *live.lock().unwrap() = Some(ep.clone());
             let control = crate::quic::open(&q).await?;
             (Some(ep), Some(q), control)
         }
