@@ -56,11 +56,18 @@ sudo apt install -y build-essential cargo
 
 `ldd` 의존성이 전혀 없는 정적 바이너리라, 배포 대상 머신에 **Rust도, 런타임도 필요 없다**. 호스트명 해석(DNS, /etc/hosts)도 정상 동작하는 것을 확인했다. (LDAP/SSSD/mDNS 같은 특수 NSS를 쓰는 환경이면 일반 `cargo build --release` 쪽을 쓰면 된다.)
 
-타겟은 **빌드하는 머신의 아키텍처**를 따른다(x86_64 머신이면 `x86_64-unknown-linux-gnu`, arm64 머신이면 `aarch64-unknown-linux-gnu`). 다른 아키텍처용으로 만들려면 타겟을 직접 준다 — 이때는 그 타겟의 std뿐 아니라 크로스 링커와 해당 아키텍처의 `libc.a`까지 필요하다:
+타겟은 **빌드하는 머신의 아키텍처**를 따른다(x86_64 머신이면 `x86_64-unknown-linux-gnu`, arm64 머신이면 `aarch64-unknown-linux-gnu`). 다른 아키텍처용으로 만들려면 타겟을 직접 준다 — 이때는 그 타겟의 std와 **크로스 gcc + 해당 아키텍처의 `libc.a`**가 필요하다. `build.sh`가 크로스 gcc를 링커로 자동 지정한다:
 
 ```bash
+# arm64 머신에서 x86_64 바이너리 만들기
 rustup target add x86_64-unknown-linux-gnu
+sudo apt install -y gcc-x86-64-linux-gnu libc6-dev-amd64-cross
 ./build.sh static x86_64-unknown-linux-gnu
+
+# x86_64 머신에서 arm64 바이너리 만들기
+rustup target add aarch64-unknown-linux-gnu
+sudo apt install -y gcc-aarch64-linux-gnu libc6-dev-arm64-cross
+./build.sh static aarch64-unknown-linux-gnu
 ```
 
 > 정적 glibc의 제약: `getaddrinfo`를 쓰는 정적 바이너리는 런타임에 **링크한 glibc와 같은 버전**의 공유 라이브러리를 요구한다. 같은 배포판이면 문제없고, glibc가 다른 머신으로 옮길 때는 DNS 해석이 깨질 수 있다.
@@ -69,7 +76,7 @@ rustup target add x86_64-unknown-linux-gnu
 
 ```bash
 ./build.sh windows     # -> target/x86_64-pc-windows-gnu/release/minitunnel.exe
-./build.sh all         # 리눅스 정적 + 윈도우 → dist/minitunnel-linux-<arch>, dist/minitunnel-windows-amd64.exe
+./build.sh all         # 리눅스 정적(amd64+arm64) + 윈도우 → dist/minitunnel-linux-{amd64,arm64}, dist/minitunnel-windows-amd64.exe
 ```
 
 크로스컴파일에는 rustup이 필요하다. apt로 설치한 rustc는 **호스트 타겟 std만** 포함해서 다른 타겟을 추가할 수 없다:
@@ -80,6 +87,8 @@ source "$HOME/.cargo/env"          # 이 줄을 빼먹으면 여전히 apt rustc
 rustup target add x86_64-pc-windows-gnu
 sudo apt install -y mingw-w64
 ```
+
+`all`은 리눅스 amd64/arm64를 **둘 다** 만들기 때문에, 호스트가 아닌 쪽 아키텍처의 타겟과 크로스 gcc(위 "다른 아키텍처용" 절)도 설치돼 있어야 한다.
 
 `build.sh`는 `~/.cargo/bin`이 PATH에 없어도 rustup 툴체인을 자동으로 찾아 쓴다.
 링커 설정은 `.cargo/config.toml`에 들어 있다.
