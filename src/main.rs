@@ -52,6 +52,9 @@ use proxy::Proxy;
         # One token per client, each with its own ports and limits: server config\n  \
         # file, [[server.client]] tables. See `minitunnel server --help`.\n  \
         minitunnel server --config server.toml\n\n  \
+        # Faster start over QUIC (UDP on the same port); both sides opt in.\n  \
+        minitunnel server --listen :443 --token s3cret --quic\n  \
+        minitunnel client --server pub.example.com:443 --token s3cret -t 8080=80 --quic\n\n  \
         # Through a proxy, with a config file, and watch the counters.\n  \
         minitunnel client --config client.toml --proxy http://proxy:8080\n  \
         minitunnel status                 # list instances on this machine\n  \

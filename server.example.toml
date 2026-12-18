@@ -8,6 +8,7 @@ token  = "change-me"     # shared secret; clients must match
 # cert = "cert.pem"      # omit to auto-generate a self-signed certificate
 # key  = "key.pem"
 # no_tls = false
+# quic = false           # also accept QUIC clients on UDP at the listen port
 
 # Accept clients running a different version instead of rejecting them.
 # pass_version = false

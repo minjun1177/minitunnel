@@ -358,6 +358,33 @@ minitunnel client ... --proxy socks5://proxy.example:1080
 
 ---
 
+## QUIC 모드 (`--quic`)
+
+클라이언트와 서버 사이를 TCP+TLS 대신 **QUIC(UDP)** 으로 잇는 선택 모드. 목적은 **빠른 첫 연결**이다. 기본값은 지금처럼 TCP+TLS이고, 서버는 `--quic`을 줘도 TCP를 계속 받는다.
+
+```bash
+# 서버: --listen 과 같은 포트 번호로 UDP도 연다 (TCP는 그대로)
+minitunnel server --listen :443 --token s3cret --quic
+
+# 클라이언트: QUIC으로 접속
+minitunnel client --server pub.example.com:443 --token s3cret -t 8080=80 --quic
+```
+
+| | TCP+TLS (기본) | QUIC |
+|---|---|---|
+| 준비 완료까지 (control + worker 8개) | 약 5 RTT, TLS 핸드셰이크 9번 | 약 2.5 RTT, 핸드셰이크 1번 |
+| worker 하나 추가 | TCP + TLS 핸드셰이크 | 스트림 하나 (핸드셰이크 없음) |
+| 겉모습 | TCP 443 위 HTTPS | UDP 443 위 HTTP/3 (ALPN `h3`) |
+
+- **한 세션 = QUIC 연결 하나.** control과 모든 worker가 그 안의 스트림이라, 방문자가 몰려 풀을 다시 채울 때도 핸드셰이크가 없다.
+- **방화벽**: 서버에서 그 포트의 **UDP**도 열어야 한다.
+- **자동 TCP 전환은 없다.** UDP가 막힌 망에서는 15초 뒤 `UDP may be blocked ...; drop --quic to use TCP` 오류와 함께 재시도한다 — 그럴 땐 `--quic`을 빼면 된다.
+- **함께 쓸 수 없는 옵션**: `--no-tls`(QUIC은 항상 암호화), `--proxy`(프록시는 TCP만 나른다). 시작할 때 거부한다.
+- 인증서, `--server-id`/`--server-cert` 고정, `--allow`(핸드셰이크 전 판정)는 TCP와 똑같이 적용된다.
+- 0-RTT 재접속은 쓰지 않는다(첫 패킷에 토큰이 실리는데 0-RTT 데이터는 재전송 공격이 가능하다).
+
+---
+
 ## 인스턴스 ID
 
 서버는 켜질 때마다 **자기 TLS 인증서의 SHA-256 해시**를 ID로 갖는다. 시작 로그에 찍힌다:
@@ -524,6 +551,7 @@ minitunnel server --stats-interval 60 ...
 - **443/80만 열린 환경**: 서버를 `--listen :443` 으로 띄우면 끝. 대부분의 제한망도 443 아웃바운드는 허용한다.
 - **거의 모든 포트가 막힌 환경**: 그 망에서 **밖으로 나갈 수 있는 포트 하나**만 찾으면 된다. 서버를 그 포트로 띄우고(`--listen :그포트`) 클라이언트를 붙인다. TLS라 포트 번호와 무관하게 HTTPS처럼 보인다.
 - **SNI 위장**: 클라이언트는 기본적으로 `--sni www.bing.com` 값을 TLS SNI로 보낸다. DPI가 SNI를 보고 판단하는 경우를 위해 무해한 도메인으로 바꿀 수 있다.
+- **QUIC 모드(`--quic`)는 UDP가 열린 망에서만** 쓸 수 있다. 막힌 망 우회가 목적이면 기본 TCP+TLS를 쓴다.
 
 > 서버 쪽 공개 포트(8080, 2222 등)는 **공인 IP 서버에서 여는 것**이라 제한망과 무관하다. 막혀 있는 쪽은 클라이언트인데, 클라이언트는 단일 아웃바운드 연결만 쓴다.
 
@@ -574,6 +602,7 @@ minitunnel service --i-am-a-ai    # 서비스 등록 부분만
 | `--cert <CERT>` | (없음) | TLS 인증서(PEM), 미지정 시 자체 서명 생성 |
 | `--key <KEY>` | (없음) | TLS 개인키(PEM) |
 | `--no-tls` | off | TLS 비활성(LAN/테스트용) |
+| `--quic` | off | `--listen`과 같은 포트로 QUIC(UDP)도 받음. TCP는 계속 받음 |
 | `--allow <CIDR>` | (제한 없음) | 터널 포트에 접속할 수 있는 주소/대역. TLS 핸드셰이크 전에 판정 (반복 지정) |
 | `--status-addr <STATUS_ADDR>` | 루프백 임의 포트 | JSON 카운터 엔드포인트, 예: `127.0.0.1:9495` (인증 없음) |
 | `--stats-interval <STATS_INTERVAL>` | `0` | N초마다 요약 로그 한 줄 (0=끔) |
@@ -603,6 +632,7 @@ minitunnel service --i-am-a-ai    # 서비스 등록 부분만
 | `--sni <SNI>` | `www.bing.com` | 제시할 TLS SNI (HTTPS로 위장) |
 | `--server-cert <SERVER_CERT>` | (없음) | 서버 인증서 고정(PEM), MITM 방지. **`--sni` 필수** |
 | `--no-tls` | off | TLS 비활성(서버와 일치해야 함) |
+| `--quic` | off | QUIC(UDP)으로 접속. 서버도 `--quic` 필요, `--no-tls`·`--proxy`와 함께 못 씀 |
 | `--status-addr <STATUS_ADDR>` | 루프백 임의 포트 | JSON 카운터 엔드포인트, 예: `127.0.0.1:9495` (인증 없음) |
 | `--stats-interval <STATS_INTERVAL>` | `0` | N초마다 요약 로그 한 줄 (0=끔) |
 | `--no-status` | off | 카운터 엔드포인트를 아예 열지 않음 |
@@ -690,7 +720,8 @@ minitunnel service --i-am-a-ai    # 서비스 등록 부분만
 
 ## 한계 / 범위
 
-- TCP·UDP 지원. UDP는 TCP 터널 위를 지나므로 head-of-line blocking이 있다(위 UDP 절 참고).
+- TCP·UDP 지원. UDP는 TCP 터널 위를 지나므로 head-of-line blocking이 있다(위 UDP 절 참고). QUIC 모드에서도 UDP 터널은 QUIC 스트림 하나 위를 지난다(datagram 미사용).
+- QUIC 모드는 UDP가 막히면 TCP로 자동 전환하지 않는다. QUIC 스트림 수신 창은 quinn 기본값(약 1.25MB)이라, RTT가 큰 구간의 대용량 단일 전송은 TCP보다 느릴 수 있다.
 - HTTP CONNECT 프록시를 강제하는 망(직접 아웃바운드가 전혀 안 되는 환경)은 미지원.
 - 인증서 자동발급(Let's Encrypt)과 Host/SNI 기반 L7 라우팅은 아직 없다. 공개 포트 하나는 여전히 클라이언트 하나가 쓴다.
 - IP 화이트리스트·대역폭·연결 수·자동 차단은 TCP/HTTP 공개 포트와 터널 포트에만 적용되고, UDP 공개 포트에는 적용되지 않는다(설정하면 경고 로그).

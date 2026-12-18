@@ -21,6 +21,10 @@ sni    = "www.bing.com"          # TLS SNI presented to the network
 #                                # server's self-signed one)
 # no_tls = false
 
+# Reach the server over QUIC (UDP): one handshake per session, so a faster
+# start. The server needs quic = true too. Not with no_tls or proxy.
+# quic = false
+
 # Connect even if the server runs a different version.
 # pass_version = false
 
