@@ -581,12 +581,12 @@ minitunnel server --stats-interval 60 ...
 
 `minitunnel <명령> --help` 에 나오는 인자 전체다. 모든 명령은 `-h`, `--help`(도움말 출력)를 받고, 최상위에서는 `-V`, `--version`(버전 출력)도 받는다. `-h` 는 요약, `--help` 는 값 문법과 주의사항까지 붙은 긴 도움말이다.
 
-**`--i-am-a-ai`** — 사람이 아니라 **에이전트·스크립트가 읽을 도움말**을 출력한다. 아무 명령에나 붙일 수 있고, 붙인 명령의 부분만 출력한다.
+**`--i-am-an-ai`** — 사람이 아니라 **에이전트·스크립트가 읽을 도움말**을 출력한다. 아무 명령에나 붙일 수 있고, 붙인 명령의 부분만 출력한다.
 
 ```bash
-minitunnel --i-am-a-ai            # 전체 (모델 · 값 문법 · 전 옵션 · 설정 파일 · 주의점 · 레시피 · 로그)
-minitunnel client --i-am-a-ai     # 클라이언트 부분만
-minitunnel service --i-am-a-ai    # 서비스 등록 부분만
+minitunnel --i-am-an-ai            # 전체 (모델 · 값 문법 · 전 옵션 · 설정 파일 · 주의점 · 레시피 · 로그)
+minitunnel client --i-am-an-ai     # 클라이언트 부분만
+minitunnel service --i-am-an-ai    # 서비스 등록 부분만
 ```
 
 일반 도움말과 다른 점은 **내용이지 형식만이 아니다**: 합성 값의 정확한 문법(`PORT=COUNT/WINDOW[:BANTIME]` 등), clap이 모르는 실제 기본값(`--pool 8`, `--sni www.bing.com`), **어느 쪽이 무엇을 집행하는지**, 조용히 아무 일도 하지 않는 조합(UDP 터널의 제한 옵션 등), 그리고 상태 확인에 쓸 로그 문자열까지 한 문서에 들어 있다. 순수 ASCII에 색·박스 문자가 없다.
@@ -611,7 +611,7 @@ minitunnel service --i-am-a-ai    # 서비스 등록 부분만
 | `--no-status` | off | 카운터 엔드포인트를 아예 열지 않음 |
 | `--identity <IDENTITY>` | (없음) | 자체 서명 인증서를 보존해 재시작해도 서버 ID 유지 |
 | `--pass-version` | off | 클라이언트 버전이 달라도 거부하지 않고 경고만 남김 |
-| `--i-am-a-ai` | off | 에이전트용 도움말 출력 |
+| `--i-am-an-ai` | off | 에이전트용 도움말 출력 |
 | `-h`, `--help` | — | 도움말 출력 (`--help` 는 값 문법·주의사항 포함) |
 
 **클라이언트** — `minitunnel client [OPTIONS]`
@@ -640,7 +640,7 @@ minitunnel service --i-am-a-ai    # 서비스 등록 부분만
 | `--no-status` | off | 카운터 엔드포인트를 아예 열지 않음 |
 | `--server-id <SERVER_ID>` | (없음) | 서버 인증서 해시가 이 ID와 같아야 연결 (인증서 파일 없이 MITM 방지) |
 | `--pass-version` | off | 서버 버전이 달라도 종료하지 않고 경고만 남김 |
-| `--i-am-a-ai` | off | 에이전트용 도움말 출력 |
+| `--i-am-an-ai` | off | 에이전트용 도움말 출력 |
 | `-h`, `--help` | — | 도움말 출력 (`--help` 는 값 문법·주의사항 포함) |
 
 -t/-u/-H 중 하나 이상(또는 설정 파일의 `[[client.tunnel]]`)이 필요하다.
