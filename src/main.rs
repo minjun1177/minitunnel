@@ -533,7 +533,7 @@ async fn main() -> Result<()> {
 
     // The agent guide replaces whatever the command would have done, and is
     // scoped to it when one was named.
-    if cli.i_am_a_ai {
+    if cli.i_am_an_ai {
         aihelp::print(cli.cmd.as_ref().map(Cmd::name));
         return Ok(());
     }
