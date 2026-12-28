@@ -1,12 +1,14 @@
 # minitunnel
 
-A cloudflared-style **self-hosted reverse tunnel**. Instead of going through an intermediary service like Cloudflare, it tunnels directly to your own server with a public IP. It does **one thing only** — carries TCP only.
+A cloudflared-style **self-hosted reverse tunnel**. Instead of going through an intermediary service like Cloudflare, it tunnels directly to your own server with a public IP. It does **one thing only**: expose TCP, UDP and HTTP services that sit behind a firewall or NAT.
+
+> **Status: 0.x, not independently security-audited.** Pin the server with `--server-id` before sending anything over an untrusted network (see [Security](#security)).
 
 - **Lightweight and fast**: Rust + Tokio. No GC, 2.4MB release binary (3.5MB static), ~6MB client resident memory.
 - **Zero runtime dependencies**: A native executable that needs neither Rust nor any runtime. The `static` build has zero shared library dependencies, so you can simply copy it to any Linux machine of the same architecture and run it.
 - **Linux · Windows**: Pure Rust stack (tokio + rustls), so it works on both. No OpenSSL or cmake required.
 - **Multi-port · TCP/UDP/HTTP**: Expose multiple services simultaneously by passing `-t` (TCP), `-u` (UDP), and `-H` (HTTP + visitor IP header) multiple times.
-- **Bypass port blocking**: The client uses only **TLS over a single outbound port (default 443)** → looks like HTTPS traffic to bypass DPI/port blocking. In networks where direct outbound connections are completely blocked, **proxy traversal** (`--proxy`) is supported.
+- **One outbound port**: The client only makes **TLS connections to a single server port (default 443)**, so nothing has to be opened on its side. Where direct outbound connections are blocked, it can go through an HTTP CONNECT or SOCKS5 **proxy** (`--proxy`).
 - **Config file · Monitoring**: TOML configuration (`--config`), instance hash IDs, real-time counters (`minitunnel status`).
 
 ---
@@ -103,7 +105,7 @@ There are no mingw runtime DLL dependencies like `libgcc_s_seh-1.dll` or `libwin
 ### 1) Server (public IP host)
 
 ```bash
-# All traffic comes into this single port (443) → looks like HTTPS
+# All tunnel traffic comes into this single port (443)
 minitunnel server --listen :443 --token s3cret
 ```
 
@@ -546,16 +548,16 @@ minitunnel server --stats-interval 60 ...
 
 ---
 
-## Bypassing Restricted Networks
+## Restrictive Firewalls
 
-Core principle: **The client makes only one outbound connection to a single port on the server, wrapped in real TLS.** To a firewall, it is indistinguishable from a normal HTTPS connection.
+The client makes outbound TLS connections to **one port on the server** and needs no inbound port.
 
-- **Environments allowing only 443/80**: Simply run the server with `--listen :443`. Most restricted networks allow outbound 443.
-- **Environments blocking almost all ports**: Find **any single port** allowed outbound in that network. Start the server on that port (`--listen :that_port`) and connect the client. Because it is TLS, it still looks like HTTPS regardless of port number.
-- **SNI disguise**: By default, the client sends `--sni www.bing.com` as the TLS SNI. You can change this to any benign domain if DPI inspects SNI.
-- **QUIC mode (`--quic`) works only on networks where UDP is open.** If your goal is bypassing restricted networks, use the default TCP+TLS.
+- **Only 443/80 allowed outbound**: Run the server with `--listen :443`.
+- **Only some other port allowed**: Start the server on that port (`--listen :that_port`).
+- **Only a proxy allowed**: Use [`--proxy`](#proxy-support---proxy).
+- **UDP blocked**: Leave `--quic` off; the default TCP+TLS mode needs no UDP.
 
-> Public ports on the server side (8080, 2222, etc.) are **opened on the public-IP server**, independent of the restricted network. Only the client is behind the firewall, and the client uses a single outbound connection.
+> **Important:** Follow the rules of the network you are on. Public ports (8080, 2222, etc.) are opened on the **server**, not on the client's network.
 
 ---
 
@@ -563,7 +565,7 @@ Core principle: **The client makes only one outbound connection to a single port
 
 - **Token authentication**: Set `--token` identically on server and client. Verified using constant-time comparison. Without it, anyone can connect, so always set one.
 - **TLS**: Enabled by default. If no certificate is provided, the server generates a self-signed P-256 certificate.
-- **MITM protection (optional)**: By default, server certificate verification is skipped (access is controlled by the token). For stricter security, pin the certificate:
+- **Pin the server (strongly recommended)**: By default the client accepts **any** server certificate. **Important:** without pinning, anyone on the network path can pose as your server, **capture the token**, and read or change the tunneled traffic. The token does not protect against this, because the client sends it to whoever answers. Pin with `--server-id` (below) or with a certificate file:
   ```bash
   minitunnel server --cert cert.pem --key key.pem --token s3cret
   minitunnel client ... --server-cert cert.pem --sni tunnel.example.com
@@ -589,7 +591,7 @@ minitunnel client --i-am-an-ai     # Client section only
 minitunnel service --i-am-an-ai    # Service registration section only
 ```
 
-It differs from normal help in **content, not just formatting**: exact syntax for composite values (`PORT=COUNT/WINDOW[:BANTIME]`, etc.), real defaults that clap doesn't know (`--pool 8`, `--sni www.bing.com`), **which side enforces what**, combinations that silently do nothing (such as rate/ban options on UDP tunnels), and log strings to grep for status checks—all in one document. Pure ASCII with no colors or box-drawing characters.
+It differs from normal help in **content, not just formatting**: exact syntax for composite values (`PORT=COUNT/WINDOW[:BANTIME]`, etc.), real defaults that clap doesn't know (`--pool 8`, `--sni` = the host in `--server`), **which side enforces what**, combinations that silently do nothing (such as rate/ban options on UDP tunnels), and log strings to grep for status checks—all in one document. Pure ASCII with no colors or box-drawing characters.
 
 > Any newly added option must also appear in this guide — if missing, `cargo test` fails (`the_guide_names_every_flag`).
 
@@ -631,7 +633,7 @@ It differs from normal help in **content, not just formatting**: exact syntax fo
 | `--ban <PORT=COUNT/WINDOW[:BANTIME]>` | (none) | Ban source IPs exceeding COUNT connections within WINDOW, e.g. `8080=100/1m:10m` (repeatable) |
 | `--proxy <PROXY>` | (none) | Connect via proxy `[http://\|socks5://][user:pass@]host:port` |
 | `--pool <POOL>` | `8` | Pre-connected idle worker count (server checks one every 20s, retires after 5m) |
-| `--sni <SNI>` | `www.bing.com` | TLS SNI to present (disguised as HTTPS) |
+| `--sni <SNI>` | host in `--server` | TLS SNI to present (none is sent for an IP address) |
 | `--server-cert <SERVER_CERT>` | (none) | Pin server certificate (PEM) to prevent MITM; **`--sni` required** |
 | `--no-tls` | off | Disable TLS (must match server) |
 | `--quic` | off | Connect via QUIC (UDP); requires `--quic` on server, incompatible with `--no-tls` and `--proxy` |
@@ -699,7 +701,7 @@ At least one of `-t`/`-u`/`-H` (or `[[client.tunnel]]` in the config file) is re
 | Overwriting spoofed `mt-connection-ip` | Passed |
 | Per-request injection on keep-alive connection | 3/3 |
 | Follow-up request injection after POST body | Passed |
-| HTTP rewriting unit tests | 7/7 passed |
+| HTTP rewriting unit tests | Passed |
 | TOML config loading (mixed tcp/udp/http) | Passed |
 | CLI flags override config file | Passed |
 | 2MB transfer over HTTP CONNECT proxy | sha256 match |
@@ -716,7 +718,7 @@ At least one of `-t`/`-u`/`-H` (or `[[client.tunnel]]` in the config file) is re
 | Dead instance registry cleanup on Windows | Passed |
 | Windows dashboard → observing WSL instance | Passed |
 | Terminal restoration on Ctrl-C (cursor & alt screen) | Passed |
-| All unit tests | 24/24 passed |
+| All unit tests (`cargo test`) | Passed |
 
 ---
 
@@ -724,13 +726,36 @@ At least one of `-t`/`-u`/`-H` (or `[[client.tunnel]]` in the config file) is re
 
 - Supports TCP and UDP. UDP runs over the TCP tunnel, so it is subject to head-of-line blocking (see the UDP section above). In QUIC mode, UDP tunnels also run over a single QUIC stream (QUIC datagrams are not used).
 - QUIC mode does not automatically fall back to TCP if UDP is blocked. The QUIC stream receive window uses quinn's default (~1.25MB), so single large transfers over high-RTT links may be slower than TCP.
-- Networks that enforce an HTTP CONNECT proxy (where direct outbound is completely blocked) are not supported.
+- `--proxy` carries TCP only, so it cannot be combined with `--quic`.
 - Automatic certificate issuance (Let's Encrypt) and Host/SNI-based L7 routing are not yet implemented. One public port still maps to one client.
 - IP whitelists, bandwidth limits, connection limits, and auto-banning apply only to TCP/HTTP public ports and the tunnel port, not to UDP public ports (configuring them on UDP logs a warning).
 - Auto-banning counts connections, not requests inside a single keep-alive connection.
 - Simple HTTP auth is for `-H` tunnels only, and ports with it enabled cannot accept non-HTTP traffic (such as `wss://` passthrough).
 - Service registration supports systemd (Linux) only; use Task Scheduler on Windows.
-- `legacy-go/` is the early Go implementation (for reference). Feel free to delete it if not needed.
+
+---
+
+## Project Structure
+
+```text
+minitunnel/
+├── src/
+│   ├── main.rs            # CLI and option merging
+│   ├── server.rs          # Tunnel port, public ports, worker pool
+│   ├── client.rs          # Control channel, workers, reconnects
+│   ├── protocol.rs        # Handshake frames and token check
+│   ├── tlsutil.rs         # TLS configs and server pinning
+│   ├── quic.rs            # QUIC transport (--quic)
+│   ├── http.rs            # HTTP header injection and Basic auth
+│   ├── udp.rs             # Datagram framing
+│   ├── limits.rs          # Rate, connection and ban limits
+│   ├── netacl.rs          # CIDR allow lists
+│   ├── proxy.rs           # HTTP CONNECT / SOCKS5
+│   └── ...                # Config, status, dashboard, service, help
+├── build.sh               # Static Linux and Windows builds
+├── server.example.toml
+└── client.example.toml
+```
 
 ---
 
