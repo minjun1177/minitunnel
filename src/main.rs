@@ -868,6 +868,6 @@ mod tests {
     fn the_agent_flag_has_one_spelling() {
         assert!(Cli::try_parse_from(["minitunnel", "--i-am-an-ai"]).is_ok());
         assert!(Cli::try_parse_from(["minitunnel", "client", "--i-am-an-ai"]).is_ok());
-        assert!(Cli::try_parse_from(["minitunnel", "--i-am-an-ai"]).is_err());
+        assert!(Cli::try_parse_from(["minitunnel", "--i-am-a-ai"]).is_err());
     }
 }
