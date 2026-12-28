@@ -41,6 +41,9 @@ pub fn server_endpoint(addr: SocketAddr, mut tls: rustls::ServerConfig) -> Resul
     quinn::Endpoint::server(cfg, addr).with_context(|| format!("listen on udp {addr}"))
 }
 
+/// Head start each resolved address gets over the next (RFC 8305 suggests it).
+const DIAL_STAGGER: Duration = Duration::from_millis(250);
+
 /// Dials `server` over QUIC. The endpoint is returned with the connection and
 /// must be kept alive as long as the connection is in use.
 pub async fn connect(
@@ -50,21 +53,14 @@ pub async fn connect(
     wait: Duration,
 ) -> Result<(quinn::Endpoint, quinn::Connection)> {
     let attempt = async {
-        let addr = tokio::net::lookup_host(server)
-            .await?
-            .next()
-            .ok_or_else(|| anyhow!("{server} resolves to no address"))?;
+        let addrs: Vec<SocketAddr> = tokio::net::lookup_host(server).await?.collect();
+        if addrs.is_empty() {
+            return Err(anyhow!("{server} resolves to no address"));
+        }
         tls.alpn_protocols = vec![ALPN.to_vec()];
         let mut cfg = quinn::ClientConfig::new(Arc::new(QuicClientConfig::try_from(tls)?));
         cfg.transport_config(transport());
-        // The local socket has to be of the same address family as the server.
-        let local: SocketAddr = if addr.is_ipv6() { "[::]:0" } else { "0.0.0.0:0" }.parse()?;
-        let mut endpoint = quinn::Endpoint::client(local)?;
-        endpoint.set_default_client_config(cfg);
-        let conn = tokio::time::timeout(wait, endpoint.connect(addr, sni)?)
-            .await
-            .map_err(|_| anyhow!("no answer within {wait:?}"))??;
-        Ok::<_, anyhow::Error>((endpoint, conn))
+        dial_any(&addrs, sni, cfg, wait).await
     };
     attempt.await.map_err(|e| {
         anyhow!(
@@ -72,6 +68,53 @@ pub async fn connect(
              (UDP may be blocked on this network; drop --quic to use TCP)"
         )
     })
+}
+
+/// Dials every address, each a little after the one before, and keeps the
+/// first to answer. A name can resolve to IPv6 while the server listens on
+/// IPv4 only, and over UDP nothing reports that, so waiting out one address
+/// before trying the next would cost the whole timeout.
+async fn dial_any(
+    addrs: &[SocketAddr],
+    sni: &str,
+    cfg: quinn::ClientConfig,
+    wait: Duration,
+) -> Result<(quinn::Endpoint, quinn::Connection)> {
+    let mut dials = tokio::task::JoinSet::new();
+    for (i, &addr) in addrs.iter().enumerate() {
+        let (sni, cfg) = (sni.to_string(), cfg.clone());
+        dials.spawn(async move {
+            tokio::time::sleep(DIAL_STAGGER * i as u32).await;
+            dial(addr, &sni, cfg, wait).await
+        });
+    }
+    // The first error is the one reported: a refusal, such as a wrong server id,
+    // arrives before the silence of another address times out.
+    let mut first = None;
+    // Returning drops the set, which cancels the dials still in flight.
+    while let Some(done) = dials.join_next().await {
+        match done.context("dialing task")? {
+            Ok(up) => return Ok(up),
+            Err(e) => _ = first.get_or_insert(e),
+        }
+    }
+    Err(first.unwrap_or_else(|| anyhow!("no address to dial")))
+}
+
+async fn dial(
+    addr: SocketAddr,
+    sni: &str,
+    cfg: quinn::ClientConfig,
+    wait: Duration,
+) -> Result<(quinn::Endpoint, quinn::Connection)> {
+    // The local socket has to be of the same address family as the server.
+    let local: SocketAddr = if addr.is_ipv6() { "[::]:0" } else { "0.0.0.0:0" }.parse()?;
+    let mut endpoint = quinn::Endpoint::client(local)?;
+    endpoint.set_default_client_config(cfg);
+    let conn = tokio::time::timeout(wait, endpoint.connect(addr, sni)?)
+        .await
+        .map_err(|_| anyhow!("no answer within {wait:?}"))??;
+    Ok((endpoint, conn))
 }
 
 /// Opens a new stream on `conn` as a tunnel connection.
@@ -201,6 +244,28 @@ mod tests {
         .expect("the dial gives up on its own wait, well before 2 s");
         let msg = format!("{:#}", res.err().expect("nobody answered"));
         assert!(msg.contains("UDP may be blocked") && msg.contains("drop --quic"), "{msg}");
+    }
+
+    /// What a hostname with an unreachable first address comes down to.
+    #[tokio::test]
+    async fn a_silent_first_address_does_not_block_the_second() {
+        tlsutil::init_crypto();
+        let silent = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let (tls, _) = tlsutil::server_config(None, None, None).unwrap();
+        let server = server_endpoint("127.0.0.1:0".parse().unwrap(), tls).unwrap();
+        let live = server.local_addr().unwrap();
+        tokio::spawn(async move { server.accept().await.expect("endpoint open").await });
+
+        let mut tls = tlsutil::client_config(None, None, Arc::new(Mutex::new(None))).unwrap();
+        tls.alpn_protocols = vec![ALPN.to_vec()];
+        let cfg = quinn::ClientConfig::new(Arc::new(QuicClientConfig::try_from(tls).unwrap()));
+        let addrs = [silent.local_addr().unwrap(), live];
+        let started = std::time::Instant::now();
+        let (_ep, conn) = dial_any(&addrs, "localhost", cfg, Duration::from_secs(5))
+            .await
+            .expect("the second address answers");
+        assert_eq!(conn.remote_address(), live);
+        assert!(started.elapsed() < Duration::from_secs(3), "waited out the first address");
     }
 
     #[tokio::test]
