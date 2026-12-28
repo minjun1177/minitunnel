@@ -4,7 +4,7 @@ A cloudflared-style **self-hosted reverse tunnel**. Instead of going through an 
 
 > **Status: 0.x, not independently security-audited.** Pin the server with `--server-id` before sending anything over an untrusted network (see [Security](#security)).
 
-- **Lightweight and fast**: Rust + Tokio. No GC, 2.4MB release binary (3.5MB static), ~6MB client resident memory.
+- **Lightweight and fast**: Rust + Tokio. No GC, ~5MB static binary, ~6MB client resident memory.
 - **Zero runtime dependencies**: A native executable that needs neither Rust nor any runtime. The `static` build has zero shared library dependencies, so you can simply copy it to any Linux machine of the same architecture and run it.
 - **Linux · Windows**: Pure Rust stack (tokio + rustls), so it works on both. No OpenSSL or cmake required.
 - **Multi-port · TCP/UDP/HTTP**: Expose multiple services simultaneously by passing `-t` (TCP), `-u` (UDP), and `-H` (HTTP + visitor IP header) multiple times.
