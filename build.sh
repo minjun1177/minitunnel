@@ -24,6 +24,9 @@ if [ -x "$HOME/.cargo/bin/cargo" ]; then
     export PATH="$HOME/.cargo/bin:$PATH"
 fi
 
+# Panic messages embed source paths; keep the builder's home out of the binary.
+REMAP="--remap-path-prefix=$HOME=/build"
+
 host_triple() {
     rustc -vV | sed -n 's/^host: //p'
 }
@@ -93,7 +96,7 @@ build_linux_static() {
     else
         require_target "$target"
     fi
-    RUSTFLAGS="-C target-feature=+crt-static" \
+    RUSTFLAGS="-C target-feature=+crt-static $REMAP" \
         cargo build --release --target "$target"
     echo "-> target/$target/release/minitunnel (static)"
 }
@@ -105,7 +108,7 @@ build_windows() {
         exit 1
     fi
     # The linker is wired up in .cargo/config.toml.
-    cargo build --release --target x86_64-pc-windows-gnu
+    RUSTFLAGS="$REMAP" cargo build --release --target x86_64-pc-windows-gnu
     echo "-> target/x86_64-pc-windows-gnu/release/minitunnel.exe"
 }
 
