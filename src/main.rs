@@ -38,7 +38,7 @@ use proxy::Proxy;
     version,
     about = "A tiny private reverse tunnel (self-hosted, tunnel-only)",
     after_help = "EXAMPLES:\n  \
-        # Server (public host). Everything rides one port (443 = looks like HTTPS).\n  \
+        # Server (public host). Everything rides one port (443 by default).\n  \
         minitunnel server --listen :443 --token s3cret\n\n  \
         # Client: TCP, UDP and HTTP (adds the caller's IP as a header).\n  \
         minitunnel client --server pub.example.com:443 --token s3cret \\\n    \
@@ -341,7 +341,7 @@ struct ClientArgs {
     /// Idle worker connections to keep ready [default: 8]
     #[arg(long)]
     pool: Option<usize>,
-    /// TLS SNI to present; blends in as HTTPS [default: www.bing.com]
+    /// TLS SNI to present [default: the host in --server]
     #[arg(long)]
     sni: Option<String>,
     /// Pin the server certificate (PEM); defeats MITM. Needs --sni set to a
@@ -649,7 +649,7 @@ async fn run_client(a: ClientArgs) -> Result<()> {
     };
 
     let pin_cert = a.server_cert.or(file.server_cert);
-    let sni = sni_for(a.sni.or(file.sni), pin_cert.is_some())?;
+    let sni = sni_for(a.sni.or(file.sni), pin_cert.is_some(), &server)?;
 
     let proxy = match a.proxy.or(file.proxy) {
         Some(p) => Some(Proxy::parse(&p)?),
@@ -690,11 +690,11 @@ fn check_quic(quic: bool, no_tls: bool, proxy: bool) -> Result<()> {
     Ok(())
 }
 
-/// The TLS name to present. Left alone it is a harmless-looking default, but a
-/// pinned certificate file is verified against this name, and no certificate
-/// worth pinning is valid for the default — so with one, the name has to be
-/// chosen rather than inherited.
-fn sni_for(sni: Option<String>, pinned_cert: bool) -> Result<String> {
+/// The TLS name to present. Left alone it is the host being dialed, as in any
+/// TLS client (an IP address sends no SNI at all). A pinned certificate file is
+/// verified against this name, and the self-signed one does not carry the host,
+/// so with a pinned file the name has to be chosen rather than inherited.
+fn sni_for(sni: Option<String>, pinned_cert: bool, server: &str) -> Result<String> {
     match sni {
         Some(name) => Ok(name),
         None if pinned_cert => anyhow::bail!(
@@ -702,7 +702,7 @@ fn sni_for(sni: Option<String>, pinned_cert: bool) -> Result<String> {
              name, so set --sni to a name it carries (\"minitunnel\" for the server's \
              self-signed certificate), or pin with --server-id instead, which needs no name"
         ),
-        None => Ok("www.bing.com".into()),
+        None => Ok(client::split_hostport(server)?.0.into()),
     }
 }
 
@@ -836,16 +836,30 @@ fn print_status(body: &str) {
 mod tests {
     use super::*;
 
-    /// Unpinned, the name is cosmetic and has a default. With a pinned
+    /// Unpinned, nothing checks the name and it has a default. With a pinned
     /// certificate file it decides whether the handshake can succeed at all,
     /// so the default must not be used silently.
     #[test]
     fn a_pinned_certificate_needs_an_explicit_sni() {
-        assert_eq!(sni_for(None, false).unwrap(), "www.bing.com");
-        assert_eq!(sni_for(Some("cdn.example".into()), false).unwrap(), "cdn.example");
-        assert_eq!(sni_for(Some("minitunnel".into()), true).unwrap(), "minitunnel");
-        let err = sni_for(None, true).unwrap_err().to_string();
+        let addr = "pub.example.com:443";
+        assert_eq!(sni_for(Some("cdn.example".into()), false, addr).unwrap(), "cdn.example");
+        assert_eq!(sni_for(Some("minitunnel".into()), true, addr).unwrap(), "minitunnel");
+        let err = sni_for(None, true, addr).unwrap_err().to_string();
         assert!(err.contains("--sni") && err.contains("--server-id"), "{err}");
+    }
+
+    /// Every default has to be a name the TLS stack takes, IP literals too.
+    #[test]
+    fn the_default_sni_is_the_server_host() {
+        for (addr, host) in [
+            ("pub.example.com:443", "pub.example.com"),
+            ("203.0.113.9:443", "203.0.113.9"),
+            ("[2001:db8::1]:443", "2001:db8::1"),
+        ] {
+            let sni = sni_for(None, false, addr).unwrap();
+            assert_eq!(sni, host);
+            assert!(tlsutil::server_name(&sni).is_ok(), "{sni}");
+        }
     }
 
     #[test]

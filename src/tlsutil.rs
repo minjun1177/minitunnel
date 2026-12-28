@@ -1,5 +1,5 @@
-//! TLS setup. The certificate exists to make the tunnel look like ordinary
-//! HTTPS on the wire; access control is the shared token, not PKI trust.
+//! TLS setup. It encrypts the tunnel; access control is the shared token, not
+//! PKI trust, so the server is only authenticated when the client pins it.
 
 use crate::identity;
 use anyhow::{anyhow, Context, Result};

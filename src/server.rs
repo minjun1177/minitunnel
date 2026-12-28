@@ -1345,7 +1345,7 @@ mod tests {
         wait: Duration,
     ) -> Result<(quinn::Endpoint, quinn::Connection)> {
         let tls = crate::tlsutil::client_config(None, None, Arc::new(Mutex::new(None)))?;
-        crate::quic::connect(&addr.to_string(), "www.bing.com", tls, wait).await
+        crate::quic::connect(&addr.to_string(), "localhost", tls, wait).await
     }
 
     fn free_tcp_port() -> u16 {
@@ -1428,7 +1428,7 @@ mod tests {
             token: "tok".into(),
             tunnels: vec![crate::protocol::Tunnel::new(rport, &echo_port.to_string(), "tcp")],
             pool: 2,
-            sni: "www.bing.com".into(),
+            sni: "localhost".into(),
             pin_cert: None,
             no_tls: false,
             proxy: None,
@@ -1474,7 +1474,7 @@ mod tests {
                 token: "tok".into(),
                 tunnels: vec![crate::protocol::Tunnel::new(rport, "9", "tcp")],
                 pool: 2,
-                sni: "www.bing.com".into(),
+                sni: "localhost".into(),
                 pin_cert: None,
                 no_tls: false,
                 proxy: None,

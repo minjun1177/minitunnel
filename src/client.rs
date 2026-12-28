@@ -248,7 +248,7 @@ fn routes(tunnels: &[Tunnel], udp: bool) -> HashMap<u16, String> {
 }
 
 /// Splits "host:port", tolerating bracketed IPv6 literals.
-fn split_hostport(addr: &str) -> Result<(&str, u16)> {
+pub fn split_hostport(addr: &str) -> Result<(&str, u16)> {
     let (host, port) = addr
         .rsplit_once(':')
         .ok_or_else(|| anyhow!("server address {addr:?} needs a port"))?;

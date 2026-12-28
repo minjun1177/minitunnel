@@ -6,7 +6,7 @@
 server = "pub.example.com:443"
 token  = "change-me"
 pool   = 8                       # idle workers kept ready
-sni    = "www.bing.com"          # TLS SNI presented to the network
+# sni  = "pub.example.com"       # TLS SNI to present (default: the host in server)
 
 # Reach the server through a proxy when direct outbound is blocked:
 # proxy = "http://user:pass@proxy.example:8080"

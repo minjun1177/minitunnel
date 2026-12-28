@@ -13,8 +13,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-/// Announced in the handshake. Like the default SNI it is camouflage: on the
-/// wire the tunnel looks like HTTP/3.
+/// Announced in the handshake: on the wire the tunnel looks like HTTP/3.
 pub const ALPN: &[u8] = b"h3";
 
 /// Ping a quiet connection this often. It keeps NAT mappings alive and stands
@@ -125,7 +124,7 @@ mod tests {
         let cfg = tlsutil::client_config(None, pin_id, Arc::new(Mutex::new(None)))?;
         let target = addr.to_string();
         let (c, s) = tokio::join!(
-            connect(&target, "www.bing.com", cfg, Duration::from_secs(2)),
+            connect(&target, "localhost", cfg, Duration::from_secs(2)),
             tokio::time::timeout(Duration::from_secs(2), async {
                 server_ep.accept().await.expect("endpoint open").await
             })
@@ -196,7 +195,7 @@ mod tests {
         let cfg = tlsutil::client_config(None, None, Arc::new(Mutex::new(None))).unwrap();
         let res = tokio::time::timeout(
             Duration::from_secs(2),
-            connect(&addr, "www.bing.com", cfg, Duration::from_millis(300)),
+            connect(&addr, "localhost", cfg, Duration::from_millis(300)),
         )
         .await
         .expect("the dial gives up on its own wait, well before 2 s");

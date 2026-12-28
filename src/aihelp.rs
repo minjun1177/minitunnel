@@ -78,7 +78,7 @@ const MODEL: &str = "\
 Reverse tunnel, self-hosted, two processes.
   server  runs on the host with the public IP. Opens one PUBLIC PORT per
           tunnel, plus one TUNNEL PORT (default 443) that carries everything
-          else, wrapped in TLS so it looks like ordinary HTTPS.
+          else, wrapped in TLS.
   client  runs next to the real service, behind NAT. Makes OUTBOUND
           connections only; needs no inbound port.
 The client parks a pool of idle worker connections at the server. A visitor
@@ -175,7 +175,7 @@ const CLIENT: &str = "\
                            connections faster than the rule allows.
   --proxy PROXY            reach the server through HTTP CONNECT or SOCKS5
   --pool N                 idle workers to keep parked      [default 8, min 1]
-  --sni NAME               TLS SNI to present      [default www.bing.com]
+  --sni NAME               TLS SNI to present      [default: host in --server]
   --server-id ID           require this certificate fingerprint (MITM guard)
   --server-cert PATH       same, with a pinned PEM file. REQUIRES --sni: the
                            certificate is verified against that name, so it
@@ -227,7 +227,7 @@ const CONFIG_CLIENT: &str = "\
   server = \"pub.example.com:443\"
   token = \"...\"
   pool = 8
-  sni = \"www.bing.com\"
+  sni = \"pub.example.com\"   # default: the host in server
   server_id = \"...\" | server_cert = \"cert.pem\"   # server_cert needs sni
   no_tls = false
   quic = false
@@ -337,8 +337,8 @@ Things that are true, cost nothing to know, and are expensive to discover.
     logs the id to pin on its first connection.
   * --server-cert without --sni is an error, not a retry loop.
   * No token means anyone can attach a tunnel. The server warns at startup.
-  * --no-tls is for a LAN or a test. It disables the thing that makes the
-    tunnel look like HTTPS.
+  * --no-tls is for a LAN or a test. It sends everything,
+    the token included, in the clear.
   * Tokens on a command line are visible in the process list. Prefer a config
     file for anything shared.
   * UDP rides the TCP tunnel, so it inherits head-of-line blocking. Up to 512
